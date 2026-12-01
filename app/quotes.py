@@ -1,4 +1,4 @@
-"""每日一句：内置 513 句，按日期取，洗牌后顺序看不出规律。
+"""每日一句：内置 510 句，按日期取，洗牌后顺序看不出规律。
 
 保证方式
 --------
@@ -8,13 +8,19 @@
   再按 `date.toordinal() % N` 取，所以看不出"顺着列表走"。
 
 句子分三段：`WORK_QUOTES` 是通用打工视角，`DEADPAN_QUOTES` 是打工人自嘲（32 句），
-`GAME_QUOTES` 是米哈游游戏台词（原神 / 崩坏：星穹铁道 / 崩坏3）。台词超出一行宽度的
-做了最小压缩，原文写在注释里。
+`GAME_QUOTES` 是米哈游游戏台词（原神 / 崩坏：星穹铁道 / 崩坏3 / 绝区零）。台词超出一行
+宽度的做了最小压缩：标「压缩」的不是完整原话，标「拟」的是按角色语气补写的。
 """
 from __future__ import annotations
 
 import datetime as _dt
 from functools import lru_cache
+
+from . import game_quotes, i18n, quotes_en
+
+
+def _en() -> bool:
+    return i18n.language() == "en"
 
 # ---------------------------------------------------------------- 通用
 WORK_QUOTES: tuple[str, ...] = (
@@ -416,20 +422,20 @@ GAME_QUOTES: tuple[str, ...] = (
     "心有所向，日复一日，必有精进",    # 刻晴
     "用自己的双脚丈量土地，将未知变为知识",    # 阿贝多
     "风向是会转变的",    # 温迪
-    "风带来故事的种子，时间使其发芽",    # 温迪
+    "风带来故事的种子，时间使之发芽",    # 「时与风」/ 风神像铭文
     "只要坚信自己的道路，就无所谓天气是晴是雨",    # 迪卢克
     "在黎明到来之前，必须要有人稍微照亮黑暗",    # 迪卢克
-    "烟花易逝，人情常存",    # 宵宫
+    "烟花易逝，人情长存",    # 宵宫 · 闲聊·烟花
     "只要不失去你的崇高，整个世界都会向你敞开",    # 七天神像
     "不知道如何向前的话，总之先迈出第一步",    # 原神剧情
     "飞翔，是勇敢跃入峡谷的奖励",    # 安柏
-    "总会有地上的生灵，敢于直面雷霆的威光",    # 枫原万叶
+    "总有地上的生灵，敢于面对雷霆的威光",    # 万叶的友人（PV「不动鸣神」）
     "接引春雷焚身骨，化灰以养万类荣",    # 枫原万叶
-    "偶得之物，亦有风雅",    # 钟离（宝箱语音）
+    "偶遇之物，亦有风雅",    # 钟离 · 开启宝箱
     "星移斗转，烟火人间依旧",    # 逐月节
     "这项工作，该划掉了",    # 甘雨
     "存在本身，就是足够美好的事情",    # 甘雨（压缩）
-    "见证者为见证而来，铭记者因铭记而生",    # 钟离
+    "见证者，为见证而来。铭记者，因铭记而生。",    # 钟离 · 剧情对白
     "一千种权力伴随着一千种责任",    # 钟离
     "听凭风引，且听风吟",    # 温迪
     "风向终会吹向更光亮的地方",    # 温迪（压缩）
@@ -442,7 +448,7 @@ GAME_QUOTES: tuple[str, ...] = (
     "试一试，做不到再放弃也不迟",    # 提纳里（压缩）
     "不要害怕犯错，犯错也是学习的一环",    # 提纳里（压缩）
     "神都没有放弃我，我又怎能放弃自己",    # 班尼特（压缩）
-    "若知是梦何须醒",    # 神里绫华
+    "若知是梦何须醒，不比真如一相会",    # 神里绫华 · 晚安
     "趁还活着，抓紧时间好好享受生活",    # 胡桃（压缩）
     "能迈出下一步，就值得庆贺",    # 凯瑟琳（压缩）
     "时间拥有强大的力量",    # 钟离
@@ -480,7 +486,7 @@ GAME_QUOTES: tuple[str, ...] = (
     "世事如沧海，潮起潮落",    # 海瑟音
     "请在生命的每一刻都纵情高歌吧",    # 海瑟音
     "我来押注，我来博弈，我来赢取",    # 砂金
-    "一无所有，或者赢下所有",    # 砂金
+    "一无所有？或者，赢下所有！",    # 砂金 · 终结技
     "强牌慢打，故作姿态",    # 砂金
     "把今天的账算清楚",    # 砂金（拟）
     "时间是最昂贵的",    # 托帕
@@ -491,13 +497,11 @@ GAME_QUOTES: tuple[str, ...] = (
     "对于天才而言，提问比解答更重要",    # 黑塔（压缩）
     "天才的宿命，是一刻不停地解题",    # 黑塔（压缩）
     "尚无剑首之名，说明技艺还需精进",    # 彦卿（压缩）
-    "选择的价值因坚定的意志而可贵",    # 姬子
     "列车的轨迹衔接起群星",    # 姬子
     "你永远可以在这里找到避风港",    # 卡芙卡（压缩）
     "齿轮要转很久，但不必干等",    # 卡芙卡（压缩）
     "变化是宇宙的常态",    # 阮•梅
     "越是疑难杂症，越要不拘一格",    # 白露（压缩）
-    "多喝热水，睡一觉就好了",    # 白露（戏方子）
     "列出自己的质疑，也是一种求索",    # 真理医生（压缩）
     "和战斗一样，骇客也靠手感",    # 银狼（压缩）
     "我的过去，或许在我的未来里",    # 三月七（压缩）
@@ -505,7 +509,7 @@ GAME_QUOTES: tuple[str, ...] = (
     "我任命运拨转轮盘，孤注一掷",    # 砂金
     "遍历死地而后生，一切献给琥珀王",    # 砂金（压缩）
     "人终有一死，那就为自己选择埋骨之地",    # 流萤（压缩）
-    "我将，点燃大海",    # 流萤
+    "我将，点燃星海",    # 流萤 · 战技「完全燃烧」（「点燃大海」是成就名）
     "死亡何时而至，我等得有些心焦了",    # 刃
     "不以危局中力挽狂澜为智策",    # 景元
     "天才漫步繁星，凡庸追不上脚印",    # 真理医生（压缩）
@@ -546,7 +550,6 @@ GAME_QUOTES: tuple[str, ...] = (
     "雷光斩断过往，你我踏上歧路",    # 雷电芽衣（压缩）
     "世界赋予我们生命，燃烧才能得到价值",    # 琪亚娜（压缩）
     # ---- 绝区零
-    "各有各的成长节奏",    # 月城柳：每个人都有自己的成长节奏
     "适时放弃也是一种智慧",    # 月城柳
     "意识到不足是进步的前提",    # 哲／铃
     "风险和收益总是对等的",    # 哲／铃
@@ -561,7 +564,7 @@ GAME_QUOTES: tuple[str, ...] = (
     "该下班就下班，剩下的明天再打",    # 绝区零（拟）
     "苦海尽头并无彼岸，才要撑桨渡河",    # 佚名（压缩）
     "我早已做好折断的准备了",    # 普罗米娅
-    "死亡不是我的敌人，它是我的救赎",    # 普罗米娅（压缩）
+    "死亡不是我的敌人，它是我的救赎",    # 普罗米娅 · 代理人档案
     "我只对赢家忠诚，而赢家永远是我",    # 波可娜（压缩）
 )
 
@@ -585,6 +588,9 @@ def pool_of(custom=None) -> tuple[str, ...]:
         items = tuple(_tidy(s) for s in custom if _tidy(s))
         if items:
             return items
+    if _en():
+        # 游戏台词走官方英文原文（game_quotes），不是翻译
+        return quotes_en.WORK_QUOTES + game_quotes.english_of(GAME_QUOTES)
     return BUILTIN
 
 
@@ -677,41 +683,43 @@ def greeting(state: str, now: _dt.datetime, lunch_start: _dt.time | None = None,
 
     salt 是"手动翻页"计数：点一下句子就 +1，从同一天的句子上往后挪一句。
     """
+    table = quotes_en.GREET if _en() else _GREET
     day = now.date()
     hm = now.hour * 60 + now.minute
     lunch = (lunch_start.hour * 60 + lunch_start.minute) if lunch_start else 12 * 60
 
     if state == "weekend":
-        return _pick(_GREET["weekend"], day, salt)
+        return _pick(table["weekend"], day, salt)
     if state == "unset":
-        return _pick(_GREET["unset"], day, salt)
+        return _pick(table["unset"], day, salt)
     if state == "before":
-        return _pick(_GREET["before"], day, salt)
+        return _pick(table["before"], day, salt)
     if state == "lunch":
-        return _pick(_GREET["lunch"], day, salt)
+        return _pick(table["lunch"], day, salt)
     if state == "overtime":
         if overtime_choice == "home":
-            return _pick(_GREET["home"], day, salt)
-        return _pick(_GREET["overtime"], day, salt)
+            return _pick(table["home"], day, salt)
+        return _pick(table["overtime"], day, salt)
     # 上午 / 午后 / 收尾：按与午休、下班的相对位置分桶
     if hm < lunch - 90:
-        return _pick(_GREET["early"], day, salt)
+        return _pick(table["early"], day, salt)
     if hm < lunch - 10:
-        return _pick(_GREET["midday"], day, salt)
+        return _pick(table["midday"], day, salt)
     if hm < lunch + 150:
-        return _pick(_GREET["afternoon"], day, salt)
-    return _pick(_GREET["late"], day, salt)
+        return _pick(table["afternoon"], day, salt)
+    return _pick(table["late"], day, salt)
 
 
 def milestone_text(ratio: float, day: _dt.date) -> str:
     """里程碑那一刻的短语（取最接近的已跨过节点）。"""
+    table = quotes_en.MILESTONE if _en() else _MILESTONE
     best = None
-    for key in sorted(_MILESTONE):
+    for key in sorted(table):
         if ratio + 1e-9 >= key:
             best = key
     if best is None:
         return ""
-    return _pick(_MILESTONE[best], day, salt=7)
+    return _pick(table[best], day, salt=7)
 
 
 # 收工牌上的话：每天随机一句，跨天换。木牌宽度是"字数 × 一个字"撑起来的，
@@ -724,8 +732,8 @@ _CHEER = ("路上小心", "今天辛苦了", "明天见", "好好休息", "走�
 
 
 def plank_text(day: _dt.date) -> str:
-    return _pick(_PLANK, day)
+    return _pick(quotes_en.PLANK if _en() else _PLANK, day)
 
 
 def cheer_text(day: _dt.date) -> str:
-    return _pick(_CHEER, day, salt=3)
+    return _pick(quotes_en.CHEER if _en() else _CHEER, day, salt=3)

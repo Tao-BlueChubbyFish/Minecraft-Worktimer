@@ -13,12 +13,13 @@ from datetime import datetime
 from PySide6.QtCore import QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QWidget
-from . import engine, pixel_font, theme, win32
+from . import engine, i18n, pixel_font, theme, win32
+from .i18n import t
 from .base_window import DragMixin, PixelCanvas
 
 from . import __version_label__
 from .ui.clock import ClockMixin
-from .ui.consts import TIER_ORDER, TIERS, WEEK_CN  # noqa: F401
+from .ui.consts import TIERS
 from .ui.content import ContentMixin
 from .ui.interact import InteractMixin
 from .ui.paint import PaintMixin
@@ -34,12 +35,17 @@ class TimerWidget(ClockMixin, ContentMixin, PaintMixin, InteractMixin,
 
     # 完整布局：进度条 22→28 单位（天空与草地各高一大截，花才画得开）：
     # 上面从"两排小字"里挤，下面把窗口加高 6 单位——条子占比变大，字也没被压。
+    # 2026-11-25：去掉底部「上班 09:00 - 下班 18:00」那一行，标签与数值各收一档，
+    # 省下来的高度给草地进度条（28 → 37）。
+    # 进度条 27 格：天空 16（花连茎 7~10 + 补茎 0~3）、草地 6、泥土 3。
+    # 标签、大数字、每日一句的间距同时各收 1~2 格，窗口从 127 压到 114，
+    # 挂在桌角更不碍事——它本来就是"瞄一眼就走"的东西，不该占半个屏幕。
     FULL_LAYOUT = {
-        "header": 20, "label_bottom": 37, "label_size": 11,
-        "value_bottom": 58, "bar_y": 60, "bar_h": 28,
-        "quote_bottom": 106, "quote_size": 10,
-        "foot_bottom": 123, "foot_size": 9, "pad": 12, "bar_pad": 8,
-        "icon": 16, "title": 12, "title_x": 28,
+        "header": 20, "label_bottom": 35, "label_size": 10,
+        "value_bottom": 53, "bar_y": 54, "bar_h": 27,
+        "quote_bottom": 95, "quote_size": 10,
+        "foot_bottom": 0, "foot_size": 0, "pad": 12, "bar_pad": 8,
+        "icon": 16, "title": 11, "title_x": 28,
     }
     # 紧凑布局（小档）：只留大数字 + 草地条；标题 11→9，顶部那条草皮才不挤。
     COMPACT_LAYOUT = {
@@ -48,6 +54,16 @@ class TimerWidget(ClockMixin, ContentMixin, PaintMixin, InteractMixin,
         "quote_bottom": 0, "quote_size": 0,
         "foot_bottom": 0, "foot_size": 0, "pad": 8, "bar_pad": 6,
         "icon": 10, "title": 8, "title_x": 19,
+    }
+
+    # 迷你布局（mini 档）：整窗只有一条进度条，bar_y 由 _layout() 现算
+    # （烟花会把窗口临时往上撑高，条子要始终贴在窗口底部）。
+    MINI_LAYOUT = {
+        "header": 0, "label_bottom": 0, "label_size": 0,
+        "value_bottom": 0, "bar_y": 2, "bar_h": 32,
+        "quote_bottom": 0, "quote_size": 0,
+        "foot_bottom": 0, "foot_size": 0, "pad": 2, "bar_pad": 0,
+        "icon": 0, "title": 0, "title_x": 0,
     }
 
 
@@ -65,9 +81,11 @@ class TimerWidget(ClockMixin, ContentMixin, PaintMixin, InteractMixin,
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setMouseTracking(True)
-        self.setWindowTitle(f"MC 工时牌 {__version_label__}")
+        self.setWindowTitle(t("MC 工时牌 {v}", v=__version_label__))
 
         self._compact = False
+        self._mini = False
+        self._fx_headroom = 0          # 烟花临时给窗口加的净空（单位），正常为 0
         self._tier = "standard"
         self.init_canvas(cfg)
 
@@ -77,7 +95,9 @@ class TimerWidget(ClockMixin, ContentMixin, PaintMixin, InteractMixin,
 
         self._apply_tier(str(cfg.get("ui.size_tier", "standard") or "standard"))
         self._refresh_palette(datetime.now(), force=True)
+        i18n.set_language(self.cfg.get("ui.language", "zh"))
         self.family = pixel_font.pixel_family()
+        self.read_family = pixel_font.readable_family()   # 长句（每日一句）用系统字体
 
         self._pt_active = False
         self._pt_remaining = 0
@@ -90,6 +110,10 @@ class TimerWidget(ClockMixin, ContentMixin, PaintMixin, InteractMixin,
         self._save_timer.timeout.connect(self.store.save)
 
         self._hover_btn = False
+        self._hover_win = False         # 鼠标在窗口里（mini 靠它决定要不要显示菜单键）
+        self._hover_tray = False        # 收进托盘的键，挨着菜单键
+        self._press_btn = False         # 菜单按钮按住了还没松：松手才算点开
+        self._press_tray = False
         self._last_persist: datetime | None = None
         self._day = datetime.now().date()
 
@@ -116,7 +140,8 @@ class TimerWidget(ClockMixin, ContentMixin, PaintMixin, InteractMixin,
         self._anim_timer.timeout.connect(self._anim_step)
 
         # ---- 情绪化动效（F1/F2/F3）的运行时状态
-        self._fx_kind = ""              # "" / "ms"（里程碑）/ "home"（回家庆祝）
+        self._fx_kind = ""              # "" / "ms" / "home" / "burst"（到点烟花）/ "life"
+        self._fireworks_day = None      # 今天放过到点烟花没有（按 日期+上班时间 记）
         self._fx_t0 = 0.0
         self._fx_t = 0.0
         self._fx_dur = 0.0
@@ -132,6 +157,8 @@ class TimerWidget(ClockMixin, ContentMixin, PaintMixin, InteractMixin,
         self._ms_seeded = False
         self._greet_until = 0.0
         self._greet_text = ""
+        self._hint_text = ""            # 顶栏临时提示（天气取自哪儿），优先于问候
+        self._hint_until = 0.0
         self._quote_salt = 0            # 点一下"每日一句"就 +1，往后翻一句
         self._press_on_quote = False    # 这次按下是不是按在那句上
         self._plank_text = ""
@@ -203,10 +230,40 @@ class TimerWidget(ClockMixin, ContentMixin, PaintMixin, InteractMixin,
         self.store.set_window(self.x(), self.y())
         self._save_timer.start(400)
 
+    def _clamp_to_edges(self, force: bool = False) -> None:
+        """拖出可用区域就拉回来，并贴齐那条边。
+
+        `availableGeometry()` 在 Windows 上已经扣掉了任务栏，所以贴下边就是停到
+        任务栏上沿。只在"真的出界"时动手——窗口好好摆在桌面中间时一根手指都不碰，
+        不会像磁铁那样把窗口从手边抢走。
+        """
+        if not force and not self.cfg.get("ui.snap_edges", True):
+            return
+        if self._pt_active:
+            return
+        if self._drag_offset is not None:
+            return
+        geo = self.frameGeometry()
+        screen = (QGuiApplication.screenAt(geo.center())
+                  or QGuiApplication.primaryScreen())
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        w, h = self.width(), self.height()
+        x = min(max(self.x(), area.left()), max(area.left(), area.right() - w + 1))
+        y = min(max(self.y(), area.top()), max(area.top(), area.bottom() - h + 1))
+        if (x, y) != (self.x(), self.y()):
+            self.move(x, y)
+
     # ---------------------------------------------------------------- 尺寸 / 配色
 
 
     def _layout(self) -> dict:
+        if self._mini:
+            L = dict(self.MINI_LAYOUT)
+            # 烟花把窗口往上撑高时，条子跟着往下挪，始终贴住窗口底部
+            L["bar_y"] = self._fx_headroom + self.MINI_LAYOUT["bar_y"]
+            return L
         return self.COMPACT_LAYOUT if self._compact else self.FULL_LAYOUT
 
 
@@ -215,15 +272,58 @@ class TimerWidget(ClockMixin, ContentMixin, PaintMixin, InteractMixin,
         if tier not in TIERS:
             tier = "standard"
         t = TIERS[tier]
+        bottom = self.y() + self.height()       # 切之前窗口底边在哪
+        snapped = self._near_bottom_edge()
         self._tier = tier
         self._compact = bool(t["compact"])
+        self._mini = bool(t.get("mini"))
+        self._fx_headroom = 0
         self.W_UNITS = int(t["w"])
         self.H_UNITS = int(t["h"])
         self.S = max(1, min(8, int(self._base_s) + int(t["s_add"])))
         self._hover_btn = False
+        self._hover_tray = False
+        self._press_btn = False
+        self._press_tray = False
         self._plank_hover = False
         self._choice_hover = -1
         self.apply_units_size()
+        # 原来贴着任务栏的，切完还得贴着——尺寸变了但顶边不动的话，
+        # 换成迷你档会凭空浮起一截，看着和任务栏之间多了条缝。
+        if snapped:
+            self.move(self.x(), bottom - self.height())
+        self.update()
+
+
+    def _near_bottom_edge(self) -> bool:
+        """窗口底边是不是已经贴在可用区底部（任务栏上沿）。"""
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is None:
+            return False
+        area = screen.availableGeometry()
+        return abs(self.y() + self.height() - (area.bottom() + 1)) <= 2 * max(1, self.S)
+
+
+    def apply_units_size(self) -> None:
+        """窗口尺寸 = 布局高度 + 烟花净空（净空只在特效那几秒存在，平时是 0）。"""
+        extra = int(self._fx_headroom)
+        self.H_UNITS += extra
+        try:
+            super().apply_units_size()
+        finally:
+            self.H_UNITS -= extra
+
+    def set_fx_headroom(self, units: int) -> None:
+        """临时把窗口往上撑高，底边不动——mini 档的条子太矮，烟花得有地方飞。"""
+        units = max(0, int(units))
+        if units == self._fx_headroom:
+            return
+        delta = units - self._fx_headroom
+        self._fx_headroom = units
+        self.apply_units_size()
+        if delta:
+            dy = int(round(delta * self.S / (self._dpr or 1.0)))
+            self.move(self.x(), self.y() - dy)     # 往上长，底边留在原地
         self.update()
 
 
@@ -238,8 +338,9 @@ class TimerWidget(ClockMixin, ContentMixin, PaintMixin, InteractMixin,
         right, bottom = geo.right(), geo.bottom()
         self._apply_tier(tier)
         self._auto_fps = None                  # 尺寸变了，机器能不能扛 60 得重测
-        # 锚定右下角，切档时窗口不会跳
+        # 锚定右下角，切档时窗口不会跳；换成大档会往外长，长出去就拉回来
         self.move(right - self.width() + 1, bottom - self.height() + 1)
+        self._clamp_to_edges(force=True)
         self.cfg.set("ui.size_tier", tier)
         try:
             self.cfg.save()

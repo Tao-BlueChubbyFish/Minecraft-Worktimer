@@ -26,7 +26,7 @@ echo   [X] 没找到可用的 Python。
 echo.
 echo       两条路任选一条：
 echo       1) 装一个 Python 3.10 以上版本，安装时勾选 "Add python.exe to PATH"，然后重新双击本脚本；
-echo       2) 免安装：直接双击 ..\exe启动版\MCWorkTimer_v1.1.exe
+echo       2) 免安装：直接双击 ..\exe启动版\ 里那个 exe
 echo.
 pause
 exit /b 1
@@ -59,7 +59,7 @@ echo.
 echo   [X] 依赖安装失败。可以手动执行下面的命令看看报错：
 echo       "%PY%" -m pip install PySide6 -i https://pypi.tuna.tsinghua.edu.cn/simple
 echo.
-echo   或者直接双击免安装版：..\exe启动版\MCWorkTimer_v1.1.exe
+echo   或者直接双击免安装版：..\exe启动版\ 里那个 exe
 echo.
 pause
 exit /b 1

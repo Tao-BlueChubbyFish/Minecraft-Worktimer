@@ -23,7 +23,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QMenu   # noqa: E402
 
 app = QApplication.instance() or QApplication(sys.argv)
 
-from app import __version_label__, dialogs as dlgr, engine, weather, win32  # noqa: E402
+from app import __version_label__, dialogs as dlgr, engine, i18n, weather, win32  # noqa: E402
 from app.config import Config                                                # noqa: E402
 from app.store import Store                                                  # noqa: E402
 from app.widget import TimerWidget                                           # noqa: E402
@@ -52,12 +52,21 @@ win32.autostart_enabled = lambda: False
 win32.set_autostart = lambda *a, **k: True
 
 
-def check_menu(w: TimerWidget) -> None:
+def check_menu(w: TimerWidget, lang: str = "zh") -> None:
     m = w.build_menu()
     titles = [a.text() for a in m.actions()]
-    assert any(__version_label__ in t for t in titles), f"菜单里没有版本号：{titles}"
-    assert any(t.startswith("今天：") for t in titles), f"菜单里没有「今天：xx」：{titles}"
-    assert weather.LABELS[weather.weather_of(w._day)] in "".join(titles)
+    # 版本号现在挂在窗口标题和「关于…」里，菜单里不再单列一项（菜单要短）
+    assert __version_label__ in w.windowTitle(), f"窗口标题里没有版本号：{w.windowTitle()}"
+    if lang == "zh":
+        assert any("今天就到这" in t or t.startswith("今天：") for t in titles), \
+            f"菜单里没有收工/今日状态那一项：{titles}"
+    else:
+        assert any("Call it a day" in t for t in titles), f"英文菜单缺收工项：{titles}"
+    # 天气不再写进菜单（现在画在窗里那块木牌上），这里只保证取天气不会崩
+    assert weather.LABELS[weather.weather_of(w._day)]
+    subs = [a.text() for a in m.actions() if a.menu() is not None]
+    want = ("牛马日常", "外观") if lang == "zh" else ("Records", "Looks", "System")
+    assert all(x in subs for x in want), f"子菜单缺失：{subs}"
 
     fired = []
     for a in m.actions():
@@ -108,6 +117,14 @@ def main() -> int:
     cfg.set("schedule.remember_start", True)
     cfg.save()
     check_dialogs(w)
+
+    # 2b) 英文：菜单与弹窗同样要能开、能画（漏翻的句子不崩，但少一项会在这里断）
+    i18n.set_language("en")
+    w.read_family = __import__("app.pixel_font", fromlist=["x"]).readable_family()
+    check_menu(w, "en")
+    check_dialogs(w)
+    i18n.set_language("zh")
+    print("英文菜单与弹窗 ok")
 
     # 3) 自定义休息日：写回配置 + 规则重建，周六 / 周日状态对得上
     assert cfg.get("schedule.workdays") == [1, 2, 3, 4, 5, 7], cfg.get("schedule.workdays")

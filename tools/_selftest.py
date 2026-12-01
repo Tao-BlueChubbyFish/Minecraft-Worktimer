@@ -104,7 +104,9 @@ def main() -> None:
     w2.snap = engine.snapshot(datetime(2026, 11, 19, 18, 1), time(9, 0), w2.rule)
     w2._update_evening()
     assert w2._offer_t0 > 0
-    w2._offer_t0 -= 999                     # 假装过了很久
+    # 起点用 0 当"还没开始计时"的哨兵，直接减 999 会变成负数又被重置成当前时刻，
+    # 于是这个用例在"开机不满 999 秒"的机器上必挂。钳在正数上，效果一样。
+    w2._offer_t0 = max(1.0, w2._offer_t0 - 999)
     w2._update_evening()
     assert w2._offer_open, "超时没有自动展开"
     print("auto offer ok")
@@ -199,7 +201,7 @@ def main() -> None:
     st6.set_work_start(date(2026, 11, 18), time(9, 30))
     st6.data["ledger"]["2026-11-17"] = 45
     st6.data["cumulative_overtime_minutes"] = 45  # 与 ledger 同步，模拟真实结算
-    base6 = int(round(rule6.onsite_hours * 60))
+    base6 = int(round(rule6.net_minutes))       # 标准日有效工时（在岗总时长扣午休）
     assert st6.worked_days() == 3, st6.worked_days()
     assert st6.worked_minutes(rule6) == 3 * base6 + 45
     assert st6.day_minutes(date(2026, 11, 19), rule6) is None, "没登记的天不该有工时"
@@ -232,17 +234,26 @@ def main() -> None:
     w6 = TimerWidget(cfg, Store(tmp / "data7.json"), engine.build_rule(cfg))
     m6 = w6.build_menu()
     labels = [a.text() for a in m6.actions()]
-    # 一级菜单只留高频四件事 + 两个二级入口；低频项都收进子菜单
-    assert labels[:3] == ["设置…", "今天就到这（收工）", "重置当日计时"], labels
+    # 一级菜单只留高频项 + 几个二级入口；低频项都收进子菜单
+    assert labels[:3] == ["工作时长设置…", "今天就到这（收工）", "重置当日计时"], labels
     assert "牛马日常" in labels and "外观" in labels, labels
+    # 窗口尺寸是高频操作，单独摆一级菜单（2026-11-27）
+    assert "窗口尺寸" in labels, labels
     subs = {a.text(): a.menu() for a in m6.actions() if a.menu() is not None}
     rec = [a.text() for a in subs["牛马日常"].actions()]
-    assert "今日结算…" in rec and "一周…" in rec and "吐槽两句…" in rec, rec
+    assert "今日结算…" in rec and "本周工作时长…" in rec and "吐槽两句…" in rec, rec
     show = [a.text() for a in subs["外观"].actions()]
     assert "云朵" in show, show
     assert any("下落物" in t for t in show), show
     assert any("音效" in t for t in show), show
     assert "每日一句" in show, show
+    sysmenu = [a.text() for a in subs["系统"].actions()]
+    assert "贴边吸附" in sysmenu, sysmenu
+    assert any("鼠标穿透" in t for t in sysmenu), sysmenu
+    assert any("开机自启" in t for t in sysmenu), sysmenu
+    assert "倒计时到秒" in show, show
+    assert "窗口尺寸" in subs, subs
+    assert "窗口尺寸" not in show, show
 
     from app.dialogs import DayDialog, NoteDialog, WeekDialog  # noqa: E402
 
@@ -280,6 +291,52 @@ def main() -> None:
     print("milestone ok")
 
     print("panels ok")
+
+    # 13) 点草地（冲击波）不能打乱花带：被顶开的花只是不画，随机数要照常取完。
+    #     以前是在冲击分支里 continue，少取 4~5 颗随机数，后面每个槽的花种全错位，
+    #     表现就是"点一下，整条花带闪成另一套花，散开又变回来"。
+    from app.render import meadow
+    tmp7 = Path(tempfile.mkdtemp())
+    cfg7 = Config(tmp7 / "config.json")
+    cfg7.set("ui.pixel_scale", 2)
+    cfg7.save()
+    st7 = Store(tmp7 / "data.json")
+    st7.set_work_start(date(2026, 7, 16), time(9, 0))
+    w7 = TimerWidget(cfg7, st7, engine.build_rule(cfg7))
+    paint(w7, datetime(2026, 7, 16, 16, 30), time(9, 0))
+    pal7 = w7.pal
+    seed7 = date(2026, 7, 16).toordinal()
+    calls: list[tuple[str, int]] = []
+    orig = meadow._draw_flower
+
+    def spy(p, cx, gy, s, key, h, paused, pal, dim=1.0):
+        calls.append((key, cx))
+        return orig(p, cx, gy, s, key, h, paused, pal, dim)
+
+    def field(press: int, press_x):
+        calls.clear()
+        meadow._draw_flower = spy
+        try:
+            img = QImage(400, 60, QImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(Qt.GlobalColor.black)
+            p = QPainter(img)
+            meadow._draw_flower_field(p, 0, 56, 100, 2, pal7, seed7, False, 24,
+                                      press=press, press_x=press_x)
+            p.end()
+        finally:
+            meadow._draw_flower = orig
+        return list(calls)
+
+    base = field(0, None)
+    for px in (60, 100, 140):
+        hit = field(1, px)
+        # 只比"离落点 40px 以外"的那些花：冲击只把 ±28px 内的花挪位/顶开，
+        # 这个距离外的花必须**一模一样、顺序也一样**。错位一颗随机数，
+        # 从那儿往后的花种就全换了，断言立刻炸。
+        far_base = [k for k, cx in base if abs(cx - px) > 40]
+        far_hit = [k for k, cx in hit if abs(cx - px) > 40]
+        assert far_base == far_hit, "冲击波打乱了花带的花种顺序（随机数被少取了）"
+    print("poke ok")
 
     print("ALL OK")
 

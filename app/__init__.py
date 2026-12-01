@@ -1,4 +1,7 @@
-"""MC 工时牌：Minecraft 像素风 Windows 置顶工时小挂件。"""
+"""MC 工时牌：Minecraft 像素风 Windows 置顶工时小挂件。
 
-__version__ = "1.4.0"
-__version_label__ = "v1.4"          # 给人看的那一档：v1.4
+v2.0 的主题名是「时之花」——时间是拿花来表示的：进度走一格，草长一寸，花开一朵。
+"""
+
+__version__ = "2.0.0"
+__version_label__ = "v2.0"          # 给人看的那一档：v2.0

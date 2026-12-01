@@ -6,7 +6,7 @@ from datetime import datetime, time
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QPainter
 from .. import engine, life, quotes, season, sound, theme, weather
-from .consts import TIERS, TIER_ORDER, WEEK_CN  # noqa: F401
+from ..i18n import day_word, t
 
 
 class ClockMixin:
@@ -83,6 +83,7 @@ class ClockMixin:
         self._check_sound_end()
         self._check_life(now)
         self._update_evening()
+        self._check_offwork_fireworks()
         # 启动后头一秒就把这台机器量一遍，别拖到草皮卷要动的那一刻才卡一下
         if getattr(self, "_auto_fps", None) is None:
             self._fps_mode()
@@ -393,13 +394,13 @@ class ClockMixin:
         for n in self.TOTAL_DAYS:
             if days >= n and f"d{n}" not in done:
                 done.append(f"d{n}")
-                say = f"已经记了 {n} 天"
+                say = t("已经记了 {x} {u}", x=n, u=day_word(n))
                 break
         if not say:
             for n in self.TOTAL_HOURS:
                 if hours >= n and f"h{n}" not in done:
                     done.append(f"h{n}")
-                    say = f"累计 {n} 小时了"
+                    say = t("累计 {x} 小时了", x=n)
                     break
         if not say:
             return
@@ -444,11 +445,36 @@ class ClockMixin:
             break
 
 
+    def _check_offwork_fireworks(self) -> None:
+        """到点那一下放一串烟花：火箭从草地里窜出来，越过条子再炸开。
+
+        一天只放一次（记在 `_fireworks_day` 上），中途重启窗口不会重播。
+        """
+        if self.snap.state != engine.ST_OVERTIME:
+            self._fireworks_day = None
+            return
+        if not self.cfg.get("ui.fx.celebrate", True) or self._fx_kind:
+            return
+        key = (self._day, self.store.work_start(self._day))
+        if self._fireworks_day == key:
+            return
+        self._fireworks_day = key
+        # 一小时后才打开窗口的（比如晚上九点才想起来看）不补放：那是"回放"，不是庆祝
+        off = self.snap.offwork
+        if off is None or self.snap.now is None:
+            return
+        if (self.snap.now - off).total_seconds() > 90:
+            return
+        self._start_fx("burst", 2.6)
+
     def _start_fx(self, kind: str, dur: float) -> None:
         self._fx_kind = kind
         self._fx_t0 = _time.perf_counter()
         self._fx_dur = max(0.1, dur)
         self._fx_t = 0.0
+        # mini 档只有条子那么高，烟花弹上去没地方炸：临时把窗口往上撑一段净空
+        if kind in ("home", "burst") and self._mini:
+            self.set_fx_headroom(34)
         self._fx_timer.start()
 
 
@@ -466,6 +492,8 @@ class ClockMixin:
                 self._roll_lift = 0
             elif kind == "home":
                 self._plank_text = ""
+            if kind in ("home", "burst"):
+                self.set_fx_headroom(0)
             self.update()
             return
         self._fx_t = t
@@ -490,6 +518,8 @@ class ClockMixin:
             return
         if not self.cfg.get("ui.fx.offer", True):
             return
+        if self._mini:          # mini 没有木牌也没有选项行，收工走菜单
+            return
         if self._offer_t0 <= 0.0:
             self._offer_t0 = _time.perf_counter()
         if self._offer_open:
@@ -510,7 +540,7 @@ class ClockMixin:
         if self._offer_open or self._evening_choice:
             return
         self._offer_open = True
-        self._plank_text = "还加班吗"
+        self._plank_text = t("还加班吗")
         self._plank_hover = False
         self.update()
 

@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QApplication             # noqa: E402
 
 app = QApplication.instance() or QApplication(sys.argv)
 
-from app import engine, theme, weather                  # noqa: E402
+from app import engine, weather                         # noqa: E402
 from app.config import Config                           # noqa: E402
 from app.store import Store                             # noqa: E402
 from app.widget import TimerWidget                      # noqa: E402

@@ -4,17 +4,60 @@ from __future__ import annotations
 import sys
 from datetime import datetime, timedelta, time as dt_time
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QEvent, QRect, Qt, QTimer
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QFont, QGuiApplication,
-                           QPainter)
-from PySide6.QtWidgets import QDialog, QLineEdit, QPushButton, QWidget
+                           QPainter, QTextCursor)
+from PySide6.QtWidgets import (QDialog, QLineEdit, QPlainTextEdit, QPushButton,
+                               QWidget)
 
-from . import __version__, __version_label__, engine, pixel_font, style, theme
+from . import __version__, __version_label__, engine, i18n, pixel_font, style, theme
+from .i18n import t
+from .store import NOTE_LIMIT
 from .base_window import DragMixin, PixelCanvas
 
-# 休息日那七个小格子里的字：一 二 三 四 五 六 日
-_DAY_CH = ("一", "二", "三", "四", "五", "六", "日")
+# 休息日那七个小格子里的字：中文一二三…英文 Mo Tu We…，都从 i18n.day_chars() 取
+
+
+# 折行时优先在这些字后面断，不要切在句子中间
+_BREAK_CH = "，。！？；：、…"
+
+
+def _cut_note(text: str, limit: int) -> tuple[str, str]:
+    """取一行（不超过 limit 字），能断在标点后就断在标点后。返回 (这行, 剩下的)。"""
+    head = text[:limit]
+    floor = max(2, limit * 2 // 3)          # 最后一处标点太靠前就不用它，否则这行太空
+    for i in range(len(head) - 1, floor - 1, -1):
+        if head[i] in _BREAK_CH:
+            return head[:i + 1], text[i + 1:]
+    return head, text[limit:]
+
+
+def _note_lines(text: str, first: int = 21, rest: int = 24,
+                max_lines: int = 2) -> list[str]:
+    """把一条吐槽折成「今日结算」里能放下的几行。
+
+    写的时候可以换行，结算里只有一条窄行，所以先把空白压成一个空格再折。
+    折行尽量落在标点后面——切在句子中间会让人读着别扭；实在没有标点才硬切，
+    末尾装不下就收省略号，免得画到框外。首行比后面短三个字，它前面要挂"吐槽："。
+    """
+    flat = " ".join((text or "").split())
+    if not flat:
+        return []
+    line, remain = _cut_note(flat, first)
+    lines = [line]
+    while remain and len(lines) < max_lines:
+        line, remain = _cut_note(remain, rest)
+        lines.append(line)
+    # 只剩一个句号/逗号的时候别单独占一行（"。" 自己一行很扎眼），并回上一行
+    for i in range(1, len(lines)):
+        if lines[i] and all(ch in _BREAK_CH for ch in lines[i]):
+            lines[i - 1] += lines[i]
+            del lines[i:]
+            break
+    if remain:
+        lines[-1] = lines[-1][:-1] + "…"
+    return lines
 
 
 class MCDialog(PixelCanvas, DragMixin, QDialog):
@@ -31,6 +74,7 @@ class MCDialog(PixelCanvas, DragMixin, QDialog):
         self._dpr = float(dpr or 1.0)
         self._buf = None
         self.family = pixel_font.pixel_family()
+        self.read_family = pixel_font.readable_family()   # 成句的文字走这个
 
         self.setWindowFlags(Qt.WindowType.Dialog
                             | Qt.WindowType.FramelessWindowHint
@@ -93,7 +137,7 @@ class MCDialog(PixelCanvas, DragMixin, QDialog):
         self.render_body(p, w, h)
 
     def title_text(self) -> str:
-        return self.TITLE
+        return t(self.TITLE)
 
     def render_body(self, p: QPainter, w: int, h: int) -> None:
         pass
@@ -161,10 +205,11 @@ class TimeInput(PixelCanvas, QWidget):
         S = self.S
         pal = self.pal
         theme.fill(p, 0, 0, w, h, QColor("#141414"))
-        theme.fill(p, 0, 0, w, S, QColor("#000000"))
-        theme.fill(p, 0, 0, S, h, QColor("#000000"))
-        theme.fill(p, 0, h - S, w, S, QColor(pal["bevel_dark"]))
-        theme.fill(p, w - S, 0, S, h, QColor(pal["bevel_dark"]))
+        # 凹陷的 1px 双色边：左上压暗、右下提亮（和面板、按钮的凸起正好反过来）
+        theme.fill(p, 0, 0, w, S, QColor(pal["bevel_dark"]))
+        theme.fill(p, 0, 0, S, h, QColor(pal["bevel_dark"]))
+        theme.fill(p, 0, h - S, w, S, QColor(pal["bevel_light"]))
+        theme.fill(p, w - S, 0, S, h, QColor(pal["bevel_light"]))
 
         text = f"{self._h:02d}:{self._m:02d}"
         k = max(2, int(round((h * 0.52) / pixel_font.GLYPH_H)))
@@ -245,7 +290,98 @@ class TimeInput(PixelCanvas, QWidget):
         self.update()
 
 
-class TimeDialog(MCDialog):
+class PlaceCheckMixin:
+    """地点输入框的"边填边验"，两处共用：首次设置窗与完整设置窗。
+
+    只验地名那一跳（`geo_only`），700ms 防抖，**故意不拦「确定」**：
+    断网时用户还得能设上班时间，把保存按钮变灰是本末倒置。查不到就把话
+    说明白——这套接口对中文译名很不友好（「大阪」「纽约」查不到，
+    「东京」落到江苏的村子），得告诉用户换英文名或加「市」。
+    """
+
+    def _init_place_check(self) -> None:
+        self._wx_state = "idle"          # idle / checking / ok / nope / net
+        self._wx_name = ""
+        self._wx_seq = 0
+        self._wx_alive = None
+        self._wx_timer = QTimer(self)
+        self._wx_timer.setSingleShot(True)
+        self._wx_timer.setInterval(700)
+        self._wx_timer.timeout.connect(self._check_place)
+        self._place_edit.textChanged.connect(self._on_place_typed)
+        # 打开时框里已经有名字（完整设置窗）就先验一遍，别等用户改字才说话
+        if self._chk_w.isChecked() and self._place_edit.text().strip():
+            self._wx_state = "checking"
+            self._wx_timer.start()
+
+    def _on_place_typed(self, _text: str = "") -> None:
+        self._wx_name = ""
+        if not self._place_edit.text().strip():
+            self._wx_timer.stop()
+            self._wx_state = "idle"
+        else:
+            self._wx_state = "checking"      # 先把"要查了"亮出来，别像没反应
+            self._wx_timer.start()
+        self.update()
+
+    def _check_place(self) -> None:
+        place = self._place_edit.text().strip()
+        if not place or not self._chk_w.isChecked():
+            self._wx_state = "idle"
+            self.update()
+            return
+        from .realtime_weather import WeatherFetcher
+
+        self._wx_seq += 1
+        seq = self._wx_seq
+        f = WeatherFetcher(self)
+        f.located.connect(lambda shown: self._on_place_located(seq, shown))
+        f.failed.connect(lambda code, _p: self._on_place_failed(seq, code))
+        # 只验地名，不问天气：预报那一跳慢一倍，还可能因预报接口抽风被误判成网络错误
+        f.start(place, geo_only=True)
+        self._wx_alive = f               # 留住引用，别让它在回调前被回收
+
+    def _on_place_located(self, seq: int, shown: str) -> None:
+        if seq != self._wx_seq:
+            return                       # 用户已经又改了字，这是旧结果
+        self._wx_state = "ok"
+        self._wx_name = shown
+        self.update()
+
+    def _on_place_failed(self, seq: int, code: str) -> None:
+        if seq != self._wx_seq:
+            return
+        self._wx_state = "net" if code == "network" else "nope"
+        self.update()
+
+    def _place_hint_text(self) -> str:
+        state = getattr(self, "_wx_state", "idle")
+        if state == "ok":
+            return t("已识别：{x}", x=self._wx_name)
+        if state == "nope":
+            return t("查不到这个地名，换成英文或加「市」")
+        if state == "net":
+            return t("连不上天气服务，先保存也行")
+        if state == "checking":
+            return t("查询中…")
+        return t("填城市名。中文查不到就换英文，如 Tokyo")
+
+    def _place_hint_color(self, pal):
+        state = getattr(self, "_wx_state", "idle")
+        if state == "ok":
+            return QColor(pal["accent"])
+        if state == "nope":
+            return QColor(pal["warn"])
+        return QColor(pal["text_dim"])
+
+    def _draw_place_hint(self, p: QPainter, x: float, y: float,
+                         size: float, max_w: float) -> None:
+        pixel_font.draw_cjk(p, self.u(x), self.u(y), self._place_hint_text(),
+                            self.u(size), self._place_hint_color(self.pal),
+                            self.read_family, dilate=1, max_w=self.u(max_w))
+
+
+class TimeDialog(PlaceCheckMixin, MCDialog):
     W_UNITS = 202
     H_UNITS = 146
     TITLE = "设置上班时间"
@@ -271,13 +407,13 @@ class TimeDialog(MCDialog):
         self._input.setFocus()
 
         presets = [("08:00", dt_time(8, 0)), ("08:30", dt_time(8, 30)),
-                   ("09:00", dt_time(9, 0)), ("现在", None)]
-        for i, (text, t) in enumerate(presets):
+                   ("09:00", dt_time(9, 0)), (t("现在"), None)]
+        for i, (text, preset) in enumerate(presets):     # preset 不能叫 t：会和 i18n.t 撞
             b = QPushButton(text, self)
             b.setFont(self._qfont(7))
             b.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             self._place(b, 14 + i * 44, 68, 40, 13)
-            b.clicked.connect(lambda _=False, tt=t: self._apply_preset(tt))
+            b.clicked.connect(lambda _=False, tt=preset: self._apply_preset(tt))
 
         # 记住这个时间：一块透明的可选中按钮盖在自绘的方框上，
         # 外观还是 MC 的方块，行为是标准复选（点字也能切）
@@ -293,7 +429,7 @@ class TimeDialog(MCDialog):
         # 「扣 60 分钟午休」原来是死字：改午休得去右键「设置」里翻，没人找得到。
         # 这里摆一个明写着的按钮，点它直接进完整设置。
         self._host = parent
-        self._btn_more = QPushButton("改下班时间 / 午休 / 休息日…", self)
+        self._btn_more = QPushButton(t("改下班时间 / 午休 / 休息日…"), self)
         self._btn_more.setFont(self._qfont(7))
         self._btn_more.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._place(self._btn_more, 14, 102, 174, 15)
@@ -314,20 +450,21 @@ class TimeDialog(MCDialog):
             self._place_edit = QLineEdit(self)
             self._place_edit.setFont(self._qfont(8))
             self._place_edit.setMaxLength(24)
-            self._place_edit.setPlaceholderText("比如 杭州")
+            self._place_edit.setPlaceholderText(t("比如 杭州"))
             self._place_edit.setStyleSheet(
                 f"QLineEdit{{background:{pal['panel_shade'][0]};color:{pal['text']};"
                 f"border:2px solid {pal['bevel_dark']};padding:2px 4px;}}")
             self._place(self._place_edit, 40, 140, 148, 18)
             self._place_edit.hide()
             btn_y = 178
+            self._init_place_check()
 
-        self._cancel = QPushButton("取消", self)
+        self._cancel = QPushButton(t("取消"), self)
         self._cancel.setFont(self._qfont(7))
         self._place(self._cancel, 74, btn_y, 50, 15)
         self._cancel.clicked.connect(self.reject)
 
-        self._ok = QPushButton("确定", self)
+        self._ok = QPushButton(t("确定"), self)
         self._ok.setObjectName("primary")
         self._ok.setFont(self._qfont(7, bold=True))
         self._ok.setDefault(True)
@@ -338,12 +475,21 @@ class TimeDialog(MCDialog):
         self._place_edit.setVisible(bool(on))
         if on:
             self._place_edit.setFocus()
+            self._on_place_typed(self._place_edit.text())
+        else:
+            self._wx_timer.stop()
+            self._wx_state = "idle"
+            self._wx_name = ""
         self.update()
 
     def weather_choice(self):
-        """(要不要真实天气, 地点)。没问过天气的窗返回 (False, "")。"""
+        """(要不要真实天气, 地点)；这个窗没问过天气就返回 None。
+
+        不能返回 (False, "")——调用方会把它当成"用户明确关掉了真实天气"，
+        于是每次重设上班时间都把已经开着的天气清掉。
+        """
         if not self.ask_weather:
-            return False, ""
+            return None
         return bool(self.use_real), self.place
 
     @property
@@ -371,15 +517,15 @@ class TimeDialog(MCDialog):
     def render_body(self, p: QPainter, w: int, h: int) -> None:
         pal = self.pal
         S = self.S
-        pixel_font.draw_cjk(p, self.u(14), self.u(34) - self.u(12), "今天几点开始上班？",
-                            self.u(12), QColor(pal["text"]), self.family)
+        pixel_font.draw_cjk(p, self.u(14), self.u(34) - self.u(12), t("今天几点开始上班？"),
+                            self.u(12), QColor(pal["text"]), self.read_family, dilate=1)
         hint = sub = ""
         try:
             rule = engine.build_rule(self.cfg)
             off = engine.offwork_at(datetime.now().date(), self._input.value, rule)
-            hint = f"下班 {off.strftime('%H:%M')}"
+            hint = t("下班 {x}", x=off.strftime('%H:%M'))
             lunch = int(rule.lunch_minutes)
-            sub = f"扣 {lunch} 分钟午休" if lunch else "不扣午休"
+            sub = t("扣 {x} 分钟午休", x=lunch) if lunch else t("不扣午休")
         except Exception:
             pass
         if hint:
@@ -402,8 +548,8 @@ class TimeDialog(MCDialog):
                 theme.fill(p, bx + (2 + i) * S, by + (5 + i) * S, S, S, ink)
             for i in range(5):
                 theme.fill(p, bx + (4 + i) * S, by + (7 - i) * S, S, S, ink)
-        pixel_font.draw_cjk(p, self.u(28), self.u(86), self.REMEMBER_TEXT, self.u(8),
-                            QColor(pal["text"]), self.family)
+        pixel_font.draw_cjk(p, self.u(28), self.u(86), t(self.REMEMBER_TEXT), self.u(8),
+                            QColor(pal["text"]), self.read_family, dilate=1)
 
         if not self.ask_weather:
             return
@@ -418,16 +564,13 @@ class TimeDialog(MCDialog):
                 theme.fill(p, wx + (2 + i) * S, wy + (5 + i) * S, S, S, ink)
             for i in range(5):
                 theme.fill(p, wx + (4 + i) * S, wy + (7 - i) * S, S, S, ink)
-        pixel_font.draw_cjk(p, self.u(28), self.u(124), "真实天气", self.u(8),
+        pixel_font.draw_cjk(p, self.u(28), self.u(124), t("真实天气"), self.u(8),
                             QColor(pal["text"]), self.family)
         if not self._chk_w.isChecked():
             return
-        pixel_font.draw_cjk(p, self.u(14), self.u(148), "地点", self.u(8),
+        pixel_font.draw_cjk(p, self.u(14), self.u(148), t("地点"), self.u(8),
                             QColor(pal["text"]), self.family)
-        pixel_font.draw_cjk(p, self.u(40), self.u(166),
-                            "填到市就行。软件会按你填的地址改变天气。", self.u(7),
-                            QColor(pal["text_dim"]), self.family)
-
+        self._draw_place_hint(p, 40, 166, 7, 154)
 
 class ConfirmDialog(MCDialog):
     W_UNITS = 212
@@ -439,11 +582,11 @@ class ConfirmDialog(MCDialog):
         self.message = message
         self._title = title
         super().__init__(parent, cfg, pal, S, dpr)
-        b1 = QPushButton("取消", self)
+        b1 = QPushButton(t("取消"), self)
         b1.setFont(self._qfont(7))
         self._place(b1, 90, 66, 52, 15)
         b1.clicked.connect(self.reject)
-        b2 = QPushButton("确定", self)
+        b2 = QPushButton(t("确定"), self)
         b2.setObjectName("primary")
         b2.setFont(self._qfont(7, bold=True))
         self._place(b2, 148, 66, 52, 15)
@@ -454,7 +597,7 @@ class ConfirmDialog(MCDialog):
 
     def render_body(self, p: QPainter, w: int, h: int) -> None:
         pixel_font.draw_cjk(p, 0, self.u(42), self.message, self.u(12),
-                            QColor(self.pal["text"]), self.family,
+                            QColor(self.pal["text"]), self.read_family, dilate=1,
                             align="center", max_w=w)
 
 
@@ -473,6 +616,7 @@ class AboutDialog(MCDialog):
         self.cumulative = int(cumulative)
         self._copied = False
         self._status = ""
+        self._status_hit = False        # 状态行用强调色（有新版本 / 已下好）
         self._remote_url = ""
         self._checker = None
         self._cn = ("", "")
@@ -484,29 +628,57 @@ class AboutDialog(MCDialog):
         self._asset = str(info.get("asset") or "")
         self._size = int(info.get("size") or 0)
         self._v_remote = str(info.get("version") or "")
+        self._cn = (str(info.get("cn_url") or ""), str(info.get("cn_pwd") or ""))
         self._fetcher = None
-        self._mode = "idle"              # idle / downloading / saved / failed
+        self._mode = "idle"              # idle / downloading / cancelled / saved / failed
         self._hint = ""
         self._folder = ""
         self._pct = -1
+        self._slow_timer = None
         super().__init__(parent, cfg, pal, S, dpr)
         if info:
             from .update import short_label
 
-            self._status = f"有新版本 {short_label(self._v_remote)}"
+            self._status = t("有新版本 {x}", x=short_label(self._v_remote))
+            self._status_hit = True
 
-        b_copy = QPushButton("复制版本号", self)
+        if self._info:
+            # 有新版本时给三个出口：程序内下载、GitHub 页、蓝奏云。
+            # 「复制版本号」在这一行让出来——它只有发给别人时偶尔用得上，
+            # 真要用，点版本号那一行也能复制（见 mousePressEvent）。
+            self._b_check = QPushButton(t("更新"), self)
+            self._b_check.setFont(self._qfont(7))
+            self._place(self._b_check, 12, 124, 46, 15)
+            self._b_check.clicked.connect(self._on_check_clicked)
+
+            b_gh = QPushButton("GitHub", self)
+            b_gh.setFont(self._qfont(7))
+            self._place(b_gh, 62, 124, 50, 15)
+            b_gh.clicked.connect(self._open_github)
+
+            b_cn = QPushButton(t("蓝奏云"), self)
+            b_cn.setFont(self._qfont(7))
+            self._place(b_cn, 116, 124, 50, 15)
+            b_cn.clicked.connect(self._open_lanzou)
+
+            b = QPushButton(t("关闭"), self)
+            b.setFont(self._qfont(7))
+            b.setDefault(True)
+            self._place(b, 170, 124, 42, 15)
+            b.clicked.connect(self.accept)
+            return
+
+        b_copy = QPushButton(t("复制版本号"), self)
         b_copy.setFont(self._qfont(7))
         self._place(b_copy, 12, 124, 62, 15)
         b_copy.clicked.connect(self._copy)
 
-        self._b_check = QPushButton(
-            "下载更新" if self._asset else ("去下载" if self._info else "检查更新"), self)
+        self._b_check = QPushButton(t("检查更新"), self)
         self._b_check.setFont(self._qfont(7))
         self._place(self._b_check, 78, 124, 62, 15)
         self._b_check.clicked.connect(self._on_check_clicked)
 
-        b = QPushButton("关闭", self)
+        b = QPushButton(t("关闭"), self)
         b.setFont(self._qfont(7))
         b.setDefault(True)
         self._place(b, 144, 124, 58, 15)
@@ -516,6 +688,11 @@ class AboutDialog(MCDialog):
     def _on_check_clicked(self) -> None:
         if self._mode == "downloading":
             self._fetcher and self._fetcher.cancel()
+            self._on_cancelled()
+            return
+        if self._mode in ("cancelled", "failed"):
+            self._mode = "idle"
+            self._start_download()
             return
         if self._mode == "saved":
             self._open_folder()
@@ -528,7 +705,7 @@ class AboutDialog(MCDialog):
             return
         from .update import UpdateChecker
 
-        self._status = "检查中…"
+        self._status = t("检查中…")
         self._b_check.setEnabled(False)
         self.update()
         self._checker = UpdateChecker(self)
@@ -549,9 +726,20 @@ class AboutDialog(MCDialog):
         self._mode = "downloading"
         self._pct = -1
         self._hint = ""
-        self._status = "下载中…"
-        self._b_check.setText("取消")
+        self._status = t("下载中…")
+        self._status_hit = False
+        self._b_check.setText(t("取消"))
         self.update()
+
+        # 国内直连 GitHub 常常只有几十 KB/s，35MB 要下好几分钟。
+        # 半分钟还没下完就把蓝奏云那条路指出来，别让人干等。
+        # 定时器挂在窗口上：窗口一关就跟着销毁，不会回调到已经没了的控件上。
+        from PySide6.QtCore import QTimer
+
+        self._slow_timer = QTimer(self)
+        self._slow_timer.setSingleShot(True)
+        self._slow_timer.timeout.connect(self._slow_hint)
+        self._slow_timer.start(30_000)
 
         f = UpdateFetcher(self, self._asset, self._size, self._v_remote)
         f.progress.connect(self._on_progress)
@@ -567,7 +755,8 @@ class AboutDialog(MCDialog):
             return
         self._pct = pct
         mb = got / (1024 * 1024)
-        self._status = f"下载中 {pct}%（{mb:.1f} MB）" if pct >= 0 else f"下载中 {mb:.1f} MB"
+        self._status = (t("下载中 {pct}%（{mb} MB）", pct=pct, mb=f"{mb:.1f}")
+                        if pct >= 0 else t("下载中 {x}", x=f"{mb:.1f} MB"))
         self.update()
 
     def _on_download_done(self, path: str) -> None:
@@ -576,9 +765,10 @@ class AboutDialog(MCDialog):
         self._fetcher = None
         self._mode = "saved"
         self._folder = os.path.dirname(path)
-        self._status = f"已下好 {os.path.basename(path)}"
-        self._hint = "关掉我，双击新的那个；设置和台账都还在"
-        self._b_check.setText("打开文件夹")
+        self._status = t("已下好 {x}", x=os.path.basename(path))
+        self._status_hit = True
+        self._hint = t("关掉我，双击新的那个；设置和记录都还在")
+        self._b_check.setText(t("打开文件夹"))
         self._b_check.setEnabled(True)
         self.update()
 
@@ -586,10 +776,42 @@ class AboutDialog(MCDialog):
         self._fetcher = None
         self._mode = "failed"
         self._status = why
-        self._hint = "也可以点右边，去网页手动下"
-        self._b_check.setText("去下载")
+        self._status_hit = False
+        self._hint = self._cn_hint()
+        self._b_check.setText(t("重试"))
         self._b_check.setEnabled(True)
         self.update()
+
+    def _on_cancelled(self) -> None:
+        self._fetcher = None
+        self._mode = "cancelled"
+        self._status = t("已取消下载")
+        self._status_hit = False
+        self._hint = self._cn_hint()
+        self._b_check.setText(t("重试"))
+        self._b_check.setEnabled(True)
+        self.update()
+
+    def _slow_hint(self) -> None:
+        """下载超过半分钟还没完，就把蓝奏云摆出来——不是催，是给条快路。"""
+        if self._mode != "downloading":
+            return
+        self._hint = t("下载慢的话点「取消」，改走蓝奏云")
+        self.update()
+
+    def _cn_hint(self) -> str:
+        pwd = self._cn[1]
+        return t("蓝奏云更快，提取码 {x}", x=pwd) if pwd else t("蓝奏云更快")
+
+    def _open_lanzou(self) -> None:
+        from .update import FALLBACK_CN_URL
+
+        QDesktopServices.openUrl(QUrl(self._cn[0] or FALLBACK_CN_URL))
+
+    def _open_github(self) -> None:
+        QDesktopServices.openUrl(QUrl(
+            self._remote_url
+            or "https://github.com/Tao-BlueChubbyFish/Minecraft-Worktimer/releases/latest"))
 
     def _open_folder(self) -> None:
         if self._folder:
@@ -610,19 +832,21 @@ class AboutDialog(MCDialog):
         # 默认走 GitHub（正式、无密码）；蓝奏云留在连不上时兜底
         from .update import short_label
 
-        self._status = f"有新版本 {short_label(version)}"
+        self._status = t("有新版本 {x}", x=short_label(version))
+        self._status_hit = True
         self._remote_url = url
         self._cn = (cn_url, cn_pwd)
         self._v_remote = version
         self._asset = getattr(self._checker, "asset_url", "") or ""
         self._size = int(getattr(self._checker, "asset_size", 0) or 0)
         self._mode = "idle"
-        self._b_check.setText("下载更新" if self._asset else "去下载")
+        self._b_check.setText(t("更新"))
         self._b_check.setEnabled(True)
         self.update()
 
     def _on_uptodate(self, version: str) -> None:
-        self._status = f"已是最新 v{version}"
+        self._status = t("已是最新 {x}", x=f"v{version}")
+        self._status_hit = False
         self._b_check.setEnabled(True)
         self.update()
 
@@ -634,13 +858,14 @@ class AboutDialog(MCDialog):
         cn_url, cn_pwd = getattr(self, "_cn", ("", ""))
         self._remote_url = cn_url or FALLBACK_CN_URL
         pwd = cn_pwd or FALLBACK_CN_PWD
-        self._status = f"连不上，蓝奏云下载（密码 {pwd}）"
-        self._b_check.setText("去蓝奏云")
+        self._status = t("连不上，蓝奏云下载（密码 {x}）", x=pwd)
+        self._b_check.setText(t("去蓝奏云"))
         self._b_check.setEnabled(True)
         self.update()
 
     def _copy(self) -> None:
-        QGuiApplication.clipboard().setText(f"MC 工时牌 {__version_label__}（{__version__}）")
+        QGuiApplication.clipboard().setText(t("MC 工时牌 {v}（{x}）", v=__version_label__,
+                                             x=__version__))
         self._copied = True
         self.update()
 
@@ -648,7 +873,7 @@ class AboutDialog(MCDialog):
         pal = self.pal
         family = self.family
 
-        pixel_font.draw_cjk(p, 0, self.u(30), "MC 工时牌", self.u(13),
+        pixel_font.draw_cjk(p, 0, self.u(30), t("MC 工时牌"), self.u(13),
                             QColor(pal["text"]), family, bold=True,
                             align="center", max_w=w)
         # 版本号给足字号：这一行就是"我在用哪一版"的答案
@@ -660,29 +885,29 @@ class AboutDialog(MCDialog):
         # 只有源码版才有这一行：正式版用户不需要知道自己是"exe 版"，
         # 那是打包方式，不是他该关心的事。
         if not getattr(sys, "frozen", False):
-            pixel_font.draw_cjk(p, 0, self.u(70), "开发预览版", self.u(7),
+            pixel_font.draw_cjk(p, 0, self.u(70), t("开发预览版"), self.u(7),
                                 QColor(pal["text_dim"]), family, align="center", max_w=w)
 
-        hh, mm = divmod(self.cumulative, 60)
-        total = f"累计加班 {hh} 小时 {mm} 分" if hh else f"累计加班 {mm} 分钟"
+        total = t("累计加班 {x}", x=engine.humanize(self.cumulative))
         pixel_font.draw_cjk(p, 0, self.u(84), total, self.u(8),
                             QColor(pal["text"]), family, align="center", max_w=w)
 
         if self._hint:
             # 下载相关的说明占掉"陪你数完今天"那一行：两行字刚好说清"下一步做什么"
             pixel_font.draw_cjk(p, 0, self.u(98), self._hint, self.u(7),
-                                QColor(pal["text_dim"]), family, align="center", max_w=w)
+                                QColor(pal["text_dim"]), self.read_family, dilate=1,
+                                align="center", max_w=w)
         else:
-            tip = "已复制到剪贴板" if self._copied else "陪你数完今天，就下班。"
+            tip = t("已复制到剪贴板") if self._copied else t("陪你数完今天，就下班。")
             pixel_font.draw_cjk(p, 0, self.u(98), tip, self.u(7),
                                 QColor(pal["accent"] if self._copied else pal["text_dim"]),
-                                family, align="center", max_w=w)
+                                self.read_family, dilate=1, align="center", max_w=w)
 
         if self._status:
-            hit = self._status.startswith(("有新版本", "已下好"))
+            hit = self._status_hit
             pixel_font.draw_cjk(p, 0, self.u(110), self._status, self.u(7),
                                 QColor(pal["accent"] if hit else pal["text_dim"]),
-                                family, align="center", max_w=w)
+                                self.read_family, dilate=1, align="center", max_w=w)
 
 
 class StatsDialog(MCDialog):
@@ -695,18 +920,18 @@ class StatsDialog(MCDialog):
         self.store = store
         self.today_ot = today_ot
         super().__init__(parent, cfg, pal, S, dpr)
-        b_clear = QPushButton("清空累计", self)
+        b_clear = QPushButton(t("清空累计"), self)
         b_clear.setFont(self._qfont(7))
         self._place(b_clear, 14, 102, 62, 15)
         b_clear.clicked.connect(self._clear)
-        b = QPushButton("关闭", self)
+        b = QPushButton(t("关闭"), self)
         b.setFont(self._qfont(7))
         self._place(b, 136, 102, 58, 15)
         b.clicked.connect(self.accept)
 
     def _clear(self) -> None:
-        if confirm(self, self.cfg, self.pal, self.S, self._dpr, "清空累计加班",
-                   "确定清空全部累计加班记录？"):
+        if confirm(self, self.cfg, self.pal, self.S, self._dpr, t("清空累计加班"),
+                   t("确定清空全部累计加班记录？")):
             self.store.reset_cumulative()
             self.cumulative = 0
             self.today_ot = 0
@@ -716,16 +941,16 @@ class StatsDialog(MCDialog):
         pal = self.pal
         S = self.S
         family = self.family
-        pixel_font.draw_cjk(p, self.u(14), self.u(28), "累计加班总时长",
+        pixel_font.draw_cjk(p, self.u(14), self.u(28), t("累计加班总时长"),
                             self.u(8), QColor(pal["text_dim"]), family)
 
         k = max(2, S * 2)
         h_, m_ = divmod(int(self.cumulative), 60)
         items = []
         if h_:
-            items += [("b", f"{h_:02d}", k), ("g", self.u(5)), ("c", "小时", self.u(12)),
-                      ("g", self.u(4))]
-        items += [("b", f"{m_:02d}", k), ("g", self.u(5)), ("c", "分钟", self.u(12))]
+            items += [("b", f"{h_:02d}", k), ("g", self.u(5)),
+                      ("c", t("小时"), self.u(12)), ("g", self.u(4))]
+        items += [("b", f"{m_:02d}", k), ("g", self.u(5)), ("c", t("分钟"), self.u(12))]
         pixel_font.draw_items(p, self.u(self.W_UNITS // 2), self.u(56), items,
                               QColor(pal["accent"]), family)
 
@@ -736,11 +961,11 @@ class StatsDialog(MCDialog):
         days = int(self.store.data.get("days_counted", 0))
         best = int(self.store.data.get("max_single_day", 0))
         rows = [
-            ("累计记录", f"{days} 天"),
-            ("单日最高", engine.humanize(best)),
-            ("今日加班", engine.humanize(self.today_ot)),
+            (t("累计记录"), f"{days} {i18n.day_word(days)}"),
+            (t("单日最高"), engine.humanize(best)),
+            (t("今日加班"), engine.humanize(self.today_ot)),
         ]
-        y = 72
+        y = 70
         right = self.u(self.W_UNITS - 14)
         for label, value in rows:
             pixel_font.draw_cjk(p, self.u(14), self.u(y), label, self.u(8),
@@ -748,7 +973,7 @@ class StatsDialog(MCDialog):
             pixel_font.draw_cjk(p, 0, self.u(y), value, self.u(8),
                                 QColor(pal["text"]), family,
                                 align="right", max_w=right)
-            y += 10
+            y += 9
 
 
 class DayDialog(MCDialog):
@@ -774,12 +999,12 @@ class DayDialog(MCDialog):
         self._st = self._stat()
         self._rows_cache = self._rows()
         self._verdict = self._make_verdict()
-        self._note = self.store.note(self.now.date())
+        self._note_lines = _note_lines(self.store.note(self.now.date()))
         self.H_UNITS = (82 + 12 * len(self._rows_cache)
                         + (14 if self._verdict else 0)
-                        + (12 if self._note else 0) + 28)
+                        + (12 * len(self._note_lines)) + 28)
         super().__init__(parent, cfg, pal, S, dpr)
-        b = QPushButton("关闭", self)
+        b = QPushButton(t("关闭"), self)
         b.setFont(self._qfont(7))
         self._place(b, 74, self.H_UNITS - 24, 60, 15)
         b.clicked.connect(self.accept)
@@ -811,17 +1036,17 @@ class DayDialog(MCDialog):
         st = self._st
         start = st["start"]
         if start is None:
-            return [("到岗", "还没登记")]
+            return [(t("到岗"), t("还没登记"))]
         off = st["off"]
         rows = [
-            ("在岗时段", f"{start.strftime('%H:%M')} → {off.strftime('%H:%M')}"),
-            ("有效工时", engine.humanize(st["effective"])),
+            (t("在岗时段"), f"{start.strftime('%H:%M')} → {off.strftime('%H:%M')}"),
+            (t("有效工时"), engine.humanize(st["effective"])),
         ]
         if self.live_ot:
-            rows.append(("今日加班", engine.humanize(self.live_ot)))
+            rows.append((t("今日加班"), engine.humanize(self.live_ot)))
         typical = self.store.typical_start(self.now.date())
         if typical is not None:
-            rows.append(("常在", f"{typical.strftime('%H:%M')} 前后到岗"))
+            rows.append((t("常在"), t("{x} 前后到岗", x=typical.strftime('%H:%M'))))
         return rows
 
     def _make_verdict(self) -> str:
@@ -832,15 +1057,15 @@ class DayDialog(MCDialog):
         if self.now < st["off"]:
             return ""
         if self.live_ot >= 60:
-            return "今天多干了不少，早点睡"
+            return t("今天多干了不少，早点睡")
         if self.live_ot > 0:
-            return "加了会儿，不算多"
+            return t("加了会儿，不算多")
         diff = st["diff"]
         if diff is not None and diff <= -30:
-            return "比昨天早走，挺好"
+            return t("比昨天早走，挺好")
         if diff is not None and diff >= 30:
-            return "比昨天晚走，明天早点"
-        return "今天没吃亏"
+            return t("比昨天晚走，明天早点")
+        return t("今天没吃亏")
 
     def render_body(self, p: QPainter, w: int, h: int) -> None:
         pal = self.pal
@@ -849,18 +1074,16 @@ class DayDialog(MCDialog):
 
         days = self.store.worked_days()
         total = self.store.worked_minutes(self.rule, self.live_ot)
-        th, tm = divmod(int(total), 60)
-
-        pixel_font.draw_cjk(p, self.u(14), self.u(28), "累计", self.u(8),
+        pixel_font.draw_cjk(p, self.u(14), self.u(28), t("累计"), self.u(8),
                             QColor(pal["text_dim"]), family)
 
         k = max(2, S * 2)
         pixel_font.draw_items(p, self.u(self.W_UNITS // 2), self.u(54),
                               [("b", f"{days}", k), ("g", self.u(5)),
-                               ("c", "天", self.u(12))],
+                               ("c", i18n.day_word(days), self.u(12))],
                               QColor(pal["accent"]), family)
         pixel_font.draw_cjk(p, self.u(14), self.u(60),
-                            f"共 {th} 小时 {tm} 分", self.u(8),
+                            t("共 {x}", x=engine.humanize(total)), self.u(8),
                             QColor(pal["text"]), family, align="center",
                             max_w=w - self.u(28))
 
@@ -881,12 +1104,14 @@ class DayDialog(MCDialog):
             theme.fill(p, self.u(14), self.u(y), w - self.u(28), S,
                        QColor(pal["bevel_dark"]))
             pixel_font.draw_cjk(p, self.u(14), self.u(y + 6), self._verdict, self.u(8),
-                                QColor(pal["accent"]), family)
+                                QColor(pal["accent"]), self.read_family, dilate=1)
             y += 14
-        if self._note:
-            text = self._note if len(self._note) <= 22 else self._note[:21] + "…"
-            pixel_font.draw_cjk(p, self.u(14), self.u(y + 3), f"吐槽：{text}", self.u(7),
-                                QColor(pal["text_dim"]), family, max_w=w - self.u(28))
+        for i, line in enumerate(self._note_lines):
+            # 只有第一行带"吐槽："；第二行顶格接着写，省下来的宽度给正文
+            text = t("吐槽：{x}", x=line) if i == 0 else line
+            pixel_font.draw_cjk(p, self.u(14), self.u(y + 3 + 12 * i), text,
+                                self.u(7), QColor(pal["text_dim"]), self.read_family,
+                                dilate=1, max_w=w - self.u(28))
 
 
 class WeekDialog(MCDialog):
@@ -906,7 +1131,7 @@ class WeekDialog(MCDialog):
         self.now = now
         self.live_ot = max(0, int(live_ot))
         super().__init__(parent, cfg, pal, S, dpr)
-        b = QPushButton("关闭", self)
+        b = QPushButton(t("关闭"), self)
         b.setFont(self._qfont(7))
         self._place(b, 74, 150, 60, 15)
         b.clicked.connect(self.accept)
@@ -917,13 +1142,11 @@ class WeekDialog(MCDialog):
         family = self.family
         today = self.now.date()
         week = self.store.week_minutes(today, self.rule, self.live_ot)
-        base = max(1, int(round(self.rule.onsite_hours * 60)))
+        base = max(1, int(round(self.rule.net_minutes)))
         total = sum(v for _, v in week if v)
-        th, tm = divmod(int(total), 60)
-
-        pixel_font.draw_cjk(p, self.u(14), self.u(28), "本周", self.u(8),
+        pixel_font.draw_cjk(p, self.u(14), self.u(28), t("本周"), self.u(8),
                             QColor(pal["text_dim"]), family)
-        pixel_font.draw_cjk(p, self.u(14), self.u(38), f"共 {th} 小时 {tm} 分",
+        pixel_font.draw_cjk(p, self.u(14), self.u(38), t("共 {x}", x=engine.humanize(total)),
                             self.u(9), QColor(pal["text"]), family)
 
         # 和上周比：让人看见趋势，而不只是本周的形状
@@ -932,11 +1155,12 @@ class WeekDialog(MCDialog):
         if last:
             diff = total - last
             if abs(diff) < 5:
-                trend = "和上周差不多"
+                trend = t("和上周差不多")
             else:
-                trend = f"比上周{'多' if diff > 0 else '少'} {engine.humanize(abs(diff))}"
+                trend = (t("比上周多 {x}", x=engine.humanize(abs(diff))) if diff > 0
+                         else t("比上周少 {x}", x=engine.humanize(abs(diff))))
             pixel_font.draw_cjk(p, self.u(14), self.u(52), trend, self.u(8),
-                                QColor(pal["text_dim"]), family)
+                                QColor(pal["text_dim"]), self.read_family, dilate=1)
 
         bottom = self.u(124)
         top = self.u(78)
@@ -954,12 +1178,13 @@ class WeekDialog(MCDialog):
                 theme.fill(p, x, bottom - bar, bw, bar, QColor(color))
                 if d == today:
                     theme.fill(p, x, bottom - bar, bw, max(2, S), QColor(pal["bevel_light"]))
-            pixel_font.draw_cjk(p, x, self.u(128), _DAY_CH[i], self.u(8),
+            pixel_font.draw_cjk(p, x, self.u(128), i18n.day_chars()[i], self.u(8),
                                 QColor(pal["accent"] if d == today else pal["text_dim"]),
                                 family, align="center", max_w=bw)
 
-        pixel_font.draw_cjk(p, self.u(14), self.u(140), "亮色 = 超出标准工时",
-                            self.u(7), QColor(pal["text_dim"]), family)
+        pixel_font.draw_cjk(p, self.u(14), self.u(140), t("亮色 = 超出标准工时"),
+                            self.u(7), QColor(pal["text_dim"]), self.read_family,
+                            dilate=1)
 
 
 # 输入框里的那行提示：一天换一句，不重复。都是让人敢写的话——
@@ -980,43 +1205,51 @@ class NoteDialog(MCDialog):
     存进 data.json 的 notes，按天一条，跟着 schedule 一起被修剪。
     「今日结算」底部会显示今天那句——它和工作数据不是一类东西，所以另起一行。
 
+    输入框是多行的：一句吐槽常常不止一句，只给一个单行框，写到边缘就没法往下。
+    一天仍然只存一条（不是流水），写多行就是同一条里的好几句。
+
     按钮用「取消 / 确定」而不是「清空 / 记住」：清空看着像"要把我写的删掉"，
     实际上它以前是"清空并保存"，取消才是人真正想表达的那个意思。
     真想删掉这句，把内容删干净再按确定就行。
     """
 
     W_UNITS = 208
-    H_UNITS = 104
+    H_UNITS = 116
     TITLE = "吐槽两句"
     SHOW_ICON = False
 
+    LIMIT = NOTE_LIMIT   # 与存储上限同一个数：输入框多写的字不会被悄悄截掉
+
     def __init__(self, parent, cfg, pal, S, dpr, text: str = "", day=None):
         super().__init__(parent, cfg, pal, S, dpr)
-        self.edit = QLineEdit(self)
+        self.edit = QPlainTextEdit(self)
         self.edit.setFont(self._qfont(8))
-        self.edit.setMaxLength(60)
+        self.edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.edit.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.edit.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         seed = (day or getattr(parent, "_day", None))
-        hint = NOTE_HINTS[(seed.toordinal() if seed else 0) % len(NOTE_HINTS)]
+        hint = t(NOTE_HINTS[(seed.toordinal() if seed else 0) % len(NOTE_HINTS)])
         self.edit.setPlaceholderText(hint)
-        self.edit.setText(text or "")
+        self.edit.setPlainText(text or "")
         self.edit.setStyleSheet(
-            f"QLineEdit{{background:{pal['panel_shade'][0]};color:{pal['text']};"
+            f"QPlainTextEdit{{background:{pal['panel_shade'][0]};color:{pal['text']};"
             f"border:2px solid {pal['bevel_dark']};padding:2px 4px;}}"
         )
-        self._place(self.edit, 14, 30, self.W_UNITS - 28, 18)
+        self._place(self.edit, 14, 26, self.W_UNITS - 28, 60)
 
-        b_cancel = QPushButton("取消", self)
+        b_cancel = QPushButton(t("取消"), self)
         b_cancel.setFont(self._qfont(7))
-        self._place(b_cancel, 14, 76, 60, 15)
+        self._place(b_cancel, 14, 92, 60, 15)
         b_cancel.clicked.connect(self.reject)
-        b_ok = QPushButton("确定", self)
+        b_ok = QPushButton(t("确定"), self)
         b_ok.setFont(self._qfont(7))
-        self._place(b_ok, 134, 76, 60, 15)
+        self._place(b_ok, 134, 92, 60, 15)
         b_ok.clicked.connect(self.accept)
         self.edit.setFocus()
+        self.edit.moveCursor(QTextCursor.MoveOperation.End)
 
     def text(self) -> str:
-        return self.edit.text().strip()
+        return self.edit.toPlainText().strip()[:self.LIMIT]
 
 
 def confirm(parent, cfg, pal, S, dpr, title, message) -> bool:
@@ -1024,11 +1257,11 @@ def confirm(parent, cfg, pal, S, dpr, title, message) -> bool:
     return bool(dlg.exec())
 
 
-class SettingsDialog(MCDialog):
+class SettingsDialog(PlaceCheckMixin, MCDialog):
     """设置：上班时间 / 下班时间 / 午休开始 / 午休时长 / 哪几天上班。
 
     下班时间是直接选的，不是"上班加八小时"算出来的——公司几点下班是定死的。
-    只有第一次打开（还没选过）时，才按 9 小时在岗、扣掉午休推一个默认值垫在框里，
+    只有第一次打开（还没选过）时，才按 9 小时在岗（含午休）推一个默认值垫在框里，
     用户改一次，以后就一直用他选的那个。
 
     休息日给了七个可点的小格，因为它真的不是"双休/单休"两档：有人单休，
@@ -1046,6 +1279,9 @@ class SettingsDialog(MCDialog):
     CELL_H = 13
     CELL_GAP = 2
 
+    STEP_W = 14          # 步进器方按钮的边长（单位）
+    STEP_H = 14
+
     def __init__(self, parent, cfg, pal, S, dpr, current):
         self._start = current or engine.parse_hhmm(
             cfg.get("schedule.default_work_start", "09:00"), dt_time(9, 0))
@@ -1056,18 +1292,29 @@ class SettingsDialog(MCDialog):
         text = str(cfg.get("schedule.offwork_time") or "").strip()
         if ":" in text:
             self._offwork = engine.parse_hhmm(text, dt_time(18, 0))
+            # 弹性上班：今天是 9:00 来的，而那个下班时刻是对着 8:30 设的，
+            # 打开设置时先按偏移平移过来，别让人以为下班还是老时间。
+            try:
+                off0 = engine.build_rule(cfg).offwork_for(self._start)
+                if off0 is not None:
+                    self._offwork = off0
+            except Exception:
+                pass
         else:
-            # 还没选过：按 9 小时在岗（扣午休）算一个，垫在输入框里等下改
+            # 还没选过：按 9 小时在岗（含午休）算一个，垫在输入框里等下改
             self._offwork = engine.suggested_offwork(self._start,
                                                      engine.build_rule(cfg))
         super().__init__(parent, cfg, pal, S, dpr)
+        self._steps: list[tuple] = []          # (按钮, x, y, 符号)，绘制与命中都看它
 
         self._t_start = TimeInput(self, pal, self.S, self._dpr, self.family, self._start)
         self._place(self._t_start, 96, 24, TimeInput.W_UNITS, TimeInput.H_UNITS)
 
-        self._t_off = TimeInput(self, pal, self.S, self._dpr, self.family,
-                                self._offwork)
-        self._place(self._t_off, 96, 48, TimeInput.W_UNITS, TimeInput.H_UNITS)
+        # 下班时间：直接填钟点，不是在岗时长倒推。
+        # 公司几点走是定死的，"17:30 下班"比"在岗 8.5 小时"更像人会说的那句话；
+        # 在岗时长由它反算（含午休），只用来显示和推累计。
+        self._t_end = TimeInput(self, pal, self.S, self._dpr, self.family, self._offwork)
+        self._place(self._t_end, 96, 48, TimeInput.W_UNITS, TimeInput.H_UNITS)
 
         self._t_lunch = TimeInput(self, pal, self.S, self._dpr, self.family,
                                   self._lunch_start)
@@ -1093,20 +1340,21 @@ class SettingsDialog(MCDialog):
         self._place_edit = QLineEdit(self)
         self._place_edit.setFont(self._qfont(8))
         self._place_edit.setMaxLength(24)
-        self._place_edit.setPlaceholderText("比如 杭州")
+        self._place_edit.setPlaceholderText(t("比如 杭州"))
         self._place_edit.setText(self.place)
         self._place_edit.setStyleSheet(
             f"QLineEdit{{background:{pal['panel_shade'][0]};color:{pal['text']};"
             f"border:2px solid {pal['bevel_dark']};padding:2px 4px;}}")
         self._place(self._place_edit, 40, 184, 156, 18)
         self._place_edit.setVisible(self.use_real)
+        self._init_place_check()
 
-        b_cancel = QPushButton("取消", self)
+        b_cancel = QPushButton(t("取消"), self)
         b_cancel.setFont(self._qfont(7))
         self._place(b_cancel, 76, 214, 54, 15)
         b_cancel.clicked.connect(self.reject)
 
-        b_ok = QPushButton("保存", self)
+        b_ok = QPushButton(t("保存"), self)
         b_ok.setObjectName("primary")
         b_ok.setFont(self._qfont(7, bold=True))
         b_ok.setDefault(True)
@@ -1117,6 +1365,11 @@ class SettingsDialog(MCDialog):
         self._place_edit.setVisible(bool(on))
         if on:
             self._place_edit.setFocus()
+            self._on_place_typed(self._place_edit.text())
+        else:
+            self._wx_timer.stop()
+            self._wx_state = "idle"
+            self._wx_name = ""
         self.update()
 
     def weather_choice(self):
@@ -1126,17 +1379,50 @@ class SettingsDialog(MCDialog):
 
     # ------------------------------------------------------------------
     def _mk_step(self, x: float, y: float, text: str, cb) -> None:
-        b = QPushButton(text, self)
-        b.setFont(self._qfont(9, bold=True))
+        """步进器：透明按钮只当点击层，方块和符号都由 render_body 自绘。
+
+        直接摆一个带文字的 QPushButton，长出来就是 Windows 原生 3D 按钮，
+        符号还是系统字体渲染的、边缘带子像素彩色——跟整窗的像素风完全两回事。
+        所以按钮本身清空、透明、无边框，画法交给 _draw_steps（同 self._chk 那套）。
+        """
+        b = QPushButton("", self)
         b.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        # 对话框 qss 给按钮留了 10px 横向内边距，14 单位宽的按钮会被挤没，这里单独清掉
-        b.setStyleSheet("padding: 0px;")
+        b.setStyleSheet("QPushButton{background:transparent;border:none;}")
         # 午休两小时要按 4 次 +，太琐碎：按住不放连续加
         b.setAutoRepeat(True)
         b.setAutoRepeatDelay(400)
         b.setAutoRepeatInterval(90)
-        self._place(b, x, y, 14, 14)
+        self._place(b, x, y, self.STEP_W, self.STEP_H)
         b.clicked.connect(lambda _=False: cb())
+        # 悬停 / 按下都要重画，否则方块不会跟着凹下去
+        b.pressed.connect(self.update)
+        b.released.connect(self.update)
+        b.installEventFilter(self)
+        self._steps.append((b, x, y, text))
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        if ev.type() in (QEvent.Type.Enter, QEvent.Type.Leave):
+            self.update()
+        return super().eventFilter(obj, ev)
+
+    def _draw_steps(self, p: QPainter) -> None:
+        """14×14 的小方按钮：MC 立体边框 + 5×7 像素符号，坐标取自 _mk_step 的记录。"""
+        pal = self.pal
+        S = self.S
+        w = self.u(self.STEP_W)
+        h = self.u(self.STEP_H)
+        for b, x, y, text in self._steps:
+            bx, by = self.u(x), self.u(y)
+            down = b.isDown()
+            theme.draw_button(p, bx, by, w, h, S, pal,
+                              pressed=down, hover=b.underMouse())
+            k = max(1, (h // 2) // pixel_font.GLYPH_H)
+            tw = pixel_font.text_width(text, k)
+            th = pixel_font.text_height(k)
+            # 按下时符号跟着凹 1 单位，不然只是框变了、字没动，看着像没按
+            pixel_font.draw_bits(p, bx + (w - tw) // 2,
+                                 by + (h - th) // 2 + (S if down else 0),
+                                 text, k, QColor(pal["text"]))
 
     def _bump(self, _kind: str, delta) -> None:
         self._lunch_min = max(0, min(240, self._lunch_min + int(delta)))
@@ -1176,20 +1462,25 @@ class SettingsDialog(MCDialog):
     # ------------------------------------------------------------------
     def result(self):
         """(上班时间, 下班时间, 午休开始, 午休分钟, 上班日列表)"""
-        return (self._t_start.value, self._t_off.value,
+        return (self._t_start.value, self._t_end.value,
                 self._t_lunch.value, int(self._lunch_min), sorted(self._days))
 
     def _preview_span(self) -> str:
-        """按当前四项算出来的有效工时（扣掉午休），填错时给个提醒。"""
+        """按当前四项算出的在岗 / 有效工时；下班早于上班时给个提醒。"""
         try:
-            rule = engine.Rule(offwork=self._t_off.value,
+            off = self._t_end.value
+            if off == self._t_start.value:
+                return t("上班和下班一样，先改一个")
+            if off < self._t_start.value:
+                return t("下班早于上班，会当成跨夜")
+            rule = engine.Rule(offwork=off,
                                lunch_start=self._t_lunch.value,
                                lunch_end=engine.shift_time(self._t_lunch.value,
                                                            self._lunch_min))
-            if self._t_off.value <= self._t_start.value:
-                return "下班时间早于上班时间，请检查"
-            total = int(rule.target_minutes(self._t_start.value))
-            return f"有效工时 {engine.humanize(total)}"
+            span = int(rule.span_minutes(self._t_start.value))
+            net = int(rule.target_minutes(self._t_start.value))
+            return t("在岗 {x}（含午休） · 有效 {y}",
+                     x=engine.humanize(span), y=engine.humanize(net))
         except Exception:
             return ""
 
@@ -1217,7 +1508,7 @@ class SettingsDialog(MCDialog):
         theme.fill(p, x, y + h - S, w, S, QColor(pal["outline"]))
         theme.fill(p, x, y, S, h, QColor(pal["outline"]))
         theme.fill(p, x + w - S, y, S, h, QColor(pal["outline"]))
-        pixel_font.draw_cjk_vcenter(p, x, y, h, _DAY_CH[i], self.u(8), ink,
+        pixel_font.draw_cjk_vcenter(p, x, y, h, i18n.day_chars()[i], self.u(8), ink,
                                     self.family, bold=True, align="center", max_w=w)
 
     def render_body(self, p: QPainter, w: int, h: int) -> None:
@@ -1226,17 +1517,21 @@ class SettingsDialog(MCDialog):
         dim = QColor(pal["text_dim"])
         ink = QColor(pal["text"])
 
-        rows = ((26, "上班时间"), (50, "下班时间"), (74, "午休开始"), (98, "午休多长"))
+        rows = ((26, t("上班时间")), (50, t("下班时间")),
+                (74, t("午休开始")), (98, t("午休多长")))
         for y, text in rows:
             pixel_font.draw_cjk(p, self.u(14), self.u(y + 4), text, self.u(9), ink, fam)
 
-        label = f"{self._lunch_min} 分钟"
+        # 步进器的方块画在正文上面一层（按钮本身是透明的点击层）
+        self._draw_steps(p)
+
+        label = t("{m} 分钟", m=self._lunch_min)
         tw, _th = pixel_font.measure_cjk(label, self.u(9), fam, bold=True)
         pixel_font.draw_cjk(p, self.u(139) - tw // 2, self.u(96), label, self.u(9),
                             QColor(pal["accent"]), fam, bold=True)
 
         # 休息日：一共七天，点亮的那几天算上班
-        pixel_font.draw_cjk(p, self.u(14), self.u(120), "上班日", self.u(9), ink, fam)
+        pixel_font.draw_cjk(p, self.u(14), self.u(120), t("上班日"), self.u(9), ink, fam)
         for i in range(7):
             self._draw_day_cell(p, i, (i + 1) in self._days)
 
@@ -1244,15 +1539,17 @@ class SettingsDialog(MCDialog):
                    QColor(pal["bevel_dark"]))
         hint = self._preview_span()
         if hint:
-            pixel_font.draw_cjk(p, 0, self.u(142), hint, self.u(8), dim, fam,
-                                align="center", max_w=w)
+            pixel_font.draw_cjk(p, 0, self.u(142), hint, self.u(8), dim,
+                                self.read_family, dilate=1, align="center", max_w=w)
         # 点了最后一格会点不动，这里说明一句，免得以为坏了
         if len(self._days) <= 1:
-            pixel_font.draw_cjk(p, 0, self.u(153), "至少留一天上班", self.u(7),
-                                QColor(pal["warn"]), fam, align="center", max_w=w)
+            pixel_font.draw_cjk(p, 0, self.u(153), t("至少留一天上班"), self.u(7),
+                                QColor(pal["warn"]), self.read_family, dilate=1,
+                                align="center", max_w=w)
         else:
-            pixel_font.draw_cjk(p, 0, self.u(153), "点亮=上班，灰=休息（点一下切换）",
-                                self.u(7), dim, fam, align="center", max_w=w)
+            pixel_font.draw_cjk(p, 0, self.u(153), t("点亮=上班，灰=休息（点一下切换）"),
+                                self.u(7), dim, self.read_family, dilate=1,
+                                align="center", max_w=w)
 
         # 真实天气：同一套方块勾选，勾上才展开地点
         wx, wy, ws = self.u(14), self.u(166), self.u(10)
@@ -1269,10 +1566,8 @@ class SettingsDialog(MCDialog):
             for i in range(5):
                 theme.fill(p, wx + (4 + i) * self.S, wy + (7 - i) * self.S,
                            self.S, self.S, tick)
-        pixel_font.draw_cjk(p, self.u(28), self.u(166), "真实天气", self.u(9), ink, fam)
+        pixel_font.draw_cjk(p, self.u(28), self.u(166), t("真实天气"), self.u(9), ink, fam)
         if not self._chk_w.isChecked():
             return
-        pixel_font.draw_cjk(p, self.u(14), self.u(190), "地点", self.u(9), ink, fam)
-        pixel_font.draw_cjk(p, self.u(40), self.u(204),
-                            "填到市就行。软件会按你填的地址改变天气。", self.u(7),
-                            dim, fam)
+        pixel_font.draw_cjk(p, self.u(14), self.u(190), t("地点"), self.u(9), ink, fam)
+        self._draw_place_hint(p, 40, 204, 7, 156)

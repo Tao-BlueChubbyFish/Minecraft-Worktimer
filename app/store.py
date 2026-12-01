@@ -11,6 +11,8 @@ from pathlib import Path
 from . import engine, util
 
 KEEP_DAYS = 90
+# 一条吐槽最多存多少字：输入框（NoteDialog）按这个截，存储这里再兜一次底
+NOTE_LIMIT = 140
 
 
 class Store:
@@ -65,9 +67,6 @@ class Store:
         else:
             self.data["schedule"][k] = engine.fmt_hhmm(t)
         self._prune()
-
-    def has_any_start(self) -> bool:
-        return bool(self.data["schedule"])
 
     # ------------------------------------------------------------------
     def note_today(self, day: date, overtime_minutes: int, now: datetime) -> None:
@@ -156,10 +155,6 @@ class Store:
         self.data["days_counted"] = 0
         self.save()
 
-    def recent_days(self, limit: int = 5) -> list[tuple[str, int]]:
-        items = sorted(self.data["ledger"].items(), reverse=True)
-        return [(k, int(v)) for k, v in items[:limit]]
-
     # ------------------------------------------------------------------
     # 累计与周视图（v1.1）：只读，不改任何落盘结构。
     # 累计工时按「标准在岗时长 × 登记天数 + 累计加班」推算：
@@ -170,7 +165,7 @@ class Store:
 
     def worked_minutes(self, rule: engine.Rule, live_today_overtime: int = 0) -> int:
         """累计有效工时（分钟）。"""
-        base = int(round(rule.onsite_hours * 60))
+        base = int(round(rule.net_minutes))
         return (
             self.worked_days() * base
             + int(self.data.get("cumulative_overtime_minutes", 0) or 0)
@@ -183,7 +178,7 @@ class Store:
         """某天的有效工时。那天没登记上班就返回 None（周视图里留空）。"""
         if self.work_start(d) is None:
             return None
-        base = int(round(rule.onsite_hours * 60))
+        base = int(round(rule.net_minutes))
         ot = int(self.data["ledger"].get(self._key(d), 0) or 0) + max(0, int(live_overtime))
         return base + ot
 
@@ -235,7 +230,7 @@ class Store:
     def set_note(self, d: date, text: str) -> None:
         notes = self.data.setdefault("notes", {})
         k = self._key(d)
-        text = (text or "").strip()[:60]
+        text = (text or "").strip()[:NOTE_LIMIT]
         if text:
             notes[k] = text
         else:

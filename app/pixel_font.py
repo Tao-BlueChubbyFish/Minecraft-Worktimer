@@ -1,6 +1,6 @@
 """像素字体渲染。
 
-* 数字 / 拉丁字母：手写 5x7 点阵，与 MC 原版 ascii 字体同一套网格，任意整数倍放大都绝对锐利。
+* 数字 / 拉丁字母：手写 5x7 点阵，和 MC 的像素字用同一套网格思路，任意整数倍放大都绝对锐利。
 * 中文：以 12/16px 无抗锯齿渲染后整数倍最近邻放大，得到 MC 那种「12px 点阵中文字」的观感
   （MC 中文就是 12px unifont 点阵）。
 * 若 assets/fonts 下放了真正的像素字体（如 Zpix、缝合像素字体），会自动优先使用。
@@ -74,8 +74,72 @@ _PIXEL_FAMILY_CANDIDATES = (
 )
 
 
+# 启动时从 assets/fonts 加载进来的字体族名，按加载顺序排在最前面
+_BUNDLED: list[str] = []
+
+
+def register_family(name: str) -> None:
+    """登记一个随程序加载的字体族（由 main 在 addApplicationFont 之后调用）。
+
+    光靠 `_PIXEL_FAMILY_CANDIDATES` 里写死的名字不够：用户丢进来的字体可能叫
+    "Fusion Pixel 12px Monospaced zh_hans" 之类的长名字，登记过就直接用它。
+    """
+    if name and name not in _BUNDLED:
+        _BUNDLED.insert(0, name)
+
+
+def load_bundled(folder) -> list[str]:
+    """把 folder 下的 .ttf/.otf/.ttc 装进程序并登记字体族名，返回加载到的族名。
+
+    `main` 和截图工具都走这一条，保证"用户看到的字"和"底片里的字"是同一套。
+    """
+    from pathlib import Path
+    got: list[str] = []
+    if not Path(folder).exists():
+        return got
+    for f in sorted(Path(folder).glob("*")):
+        if f.suffix.lower() not in (".ttf", ".otf", ".ttc"):
+            continue
+        fid = QFontDatabase.addApplicationFont(str(f))
+        if fid < 0:
+            continue
+        for name in QFontDatabase.applicationFontFamilies(fid):
+            register_family(name)
+            got.append(name)
+    return got
+
+
+_READABLE_ZH = ("SimSun", "NSimSun", "Microsoft YaHei")
+_READABLE_EN = ("Segoe UI", "Microsoft YaHei", "SimSun")
+
+
+def readable_family() -> str:
+    """长句用的字体族。
+
+    像素字体在**短标签**上好看（标题、状态词、两位数字），但拿它排一整句，
+    12px 的格子会把撇捺压成方块，读起来费劲——每日一句这类成句的文字走这条。
+    英文优先 Segoe UI：宋体里的拉丁是衬线体，跟这套像素界面不搭。
+    """
+    from . import i18n
+
+    available = set(QFontDatabase.families())
+    cands = _READABLE_EN if i18n.language() == "en" else _READABLE_ZH
+    for fam in cands:
+        if fam in available:
+            return fam
+    return "Microsoft YaHei"
+
+
+def is_bundled_family(family: str) -> bool:
+    """这个字体族是不是我们自己加载进来的像素字体（不是系统宋体那套兜底）。"""
+    return family in _BUNDLED
+
+
 def pixel_family() -> str:
     available = set(QFontDatabase.families())
+    for fam in _BUNDLED:
+        if fam in available:
+            return fam
     for fam in _PIXEL_FAMILY_CANDIDATES:
         if fam in available:
             return fam
@@ -132,8 +196,14 @@ def _cjk_image(text: str, base: int, scale: int, color: QColor, family: str, bol
         return hit
     font = QFont(family)
     font.setPixelSize(max(8, base))
-    font.setBold(bold)
-    font.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
+    # 像素字体只有一档字重，让 Qt 去"合成粗体"会沿着笔画抹出一圈毛边，
+    # 12px 的格子直接被抹花（用户看到的就是"字歪歪扭扭"）。所以装了像素字体就不再加粗。
+    font.setBold(bool(bold) and family not in _BUNDLED)
+    # 真像素字体的轮廓就是一个个方格子，让系统再做一次网格对齐反而会把笔画挤歪；
+    # 系统宋体这类点阵化字体则相反，全靠 hinting 把笔画压到整像素上。
+    font.setHintingPreference(QFont.HintingPreference.PreferNoHinting
+                              if family in _BUNDLED
+                              else QFont.HintingPreference.PreferFullHinting)
     font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
     fm = QFontMetrics(font)
     w = max(1, fm.horizontalAdvance(text) + 2)
@@ -166,23 +236,52 @@ def cjk_size(target_h: int) -> tuple[int, int]:
 
 def draw_cjk(p: QPainter, x: int, y: int, text: str, h: int, color: QColor,
              family: str, shadow: QColor | None = None, bold: bool = False,
-             align: str = "left", max_w: int | None = None) -> int:
-    """画中文/混排文字，(x, y) 为左上角，h 为目标高度，返回宽度。"""
+             align: str = "left", max_w: int | None = None,
+             dilate: int = 0, tracking: int = 0) -> int:
+    """画中文/混排文字，(x, y) 为左上角，h 为目标高度，返回宽度。
+
+    `dilate`：把同一张点阵再往右压几个像素，1 = 笔画加粗一格但不换字重。
+    粗体的差别在这个尺度上太大（加粗会把 2px 的横画并成 4px），
+    想"比常规粗一点、又没那么粗"就靠这个。
+
+    `tracking`：字与字之间多让几个**物理像素**。整串当一张图渲染时字是贴着的，
+    要开口子只能逐字画；逐字画时按**字宽减掉两侧内边距**推进，否则每个字自带的
+    2×scale 内边距会一起叠进去——那 1px 的字距会变成 5px，肉眼就是"散开一大截"。
+    """
     base, scale = cjk_size(h)
-    img = _cjk_image(text, base, scale, color, family, bold)
-    if shadow is not None:
-        sh = _cjk_image(text, base, scale, shadow, family, bold)
-        p.drawImage(x + scale, y + scale, sh)
+    pieces = list(text) if tracking else [text]
+    cols = [_cjk_image(t, base, scale, color, family, bold) for t in pieces]
+    shs = ([_cjk_image(t, base, scale, shadow, family, bold) for t in pieces]
+           if shadow is not None else [])
+    pad = 2 * scale                      # _cjk_image 左右各留 1 个基准像素
+    steps = [max(1, c.width() - pad) + tracking for c in cols]
+    width = sum(steps[:-1]) + cols[-1].width() if cols else 0
+    left = x
     if align == "center" and max_w is not None:
-        x = x + (max_w - img.width()) // 2
+        left = x + (max_w - width) // 2
     elif align == "right" and max_w is not None:
-        x = x + max_w - img.width()
-    p.drawImage(x, y, img)
-    return img.width()
+        left = x + max_w - width
+    cx = left
+    for idx, cimg in enumerate(cols):
+        for i in range(dilate + 1):
+            if shs:
+                p.drawImage(cx + scale + i, y + scale, shs[idx])
+            p.drawImage(cx + i, y, cimg)
+        cx += steps[idx]
+    return width + dilate
 
 
-def measure_cjk(text: str, h: int, family: str, bold: bool = False) -> tuple[int, int]:
+def measure_cjk(text: str, h: int, family: str, bold: bool = False,
+                tracking: int = 0) -> tuple[int, int]:
     base, scale = cjk_size(h)
+    if tracking:
+        imgs = [_cjk_image(t, base, scale, QColor(255, 255, 255), family, bold)
+                for t in text]
+        if not imgs:
+            return 0, 0
+        pad = 2 * scale
+        steps = [max(1, c.width() - pad) + tracking for c in imgs]
+        return sum(steps[:-1]) + imgs[-1].width(), imgs[0].height()
     img = _cjk_image(text, base, scale, QColor(255, 255, 255), family, bold)
     return img.width(), img.height()
 
@@ -230,13 +329,14 @@ def ink_pads(text: str, h: int, family: str, bold: bool = False) -> tuple[int, i
 def draw_cjk_vcenter(p: QPainter, x: int, band_top: int, band_h: int, text: str, h: int,
                      color: QColor, family: str, shadow: QColor | None = None,
                      bold: bool = False, align: str = "left",
-                     max_w: int | None = None) -> int:
+                     max_w: int | None = None, dilate: int = 0,
+                     tracking: int = 0) -> int:
     """在 [band_top, band_top+band_h) 这条带子里按墨迹垂直居中地画文字。"""
     _, ih = measure_cjk(text, h, family, bold)
     top_pad, bot_pad = ink_pads(text, h, family, bold)
     y = band_top + (band_h - ih) // 2 + (bot_pad - top_pad + 1) // 2
     return draw_cjk(p, x, y, text, h, color, family, shadow=shadow, bold=bold,
-                    align=align, max_w=max_w)
+                    align=align, max_w=max_w, dilate=dilate, tracking=tracking)
 
 
 def draw_items(p: QPainter, center_x: int, bottom: int, items: list, color: QColor,
@@ -269,14 +369,3 @@ def draw_items(p: QPainter, center_x: int, bottom: int, items: list, color: QCol
     return total
 
 
-def mixed_width(text: str, h: int, family: str) -> int:
-    """估算混排宽度：ASCII 用点阵、中文用像素字。"""
-    k = max(1, int(round(h / GLYPH_H)))
-    w = 0
-    for ch in text:
-        if ch.isascii() and ch.upper() in _G:
-            w += (GLYPH_W + GLYPH_GAP) * k
-        else:
-            base, scale = cjk_size(h)
-            w += int(base * scale * 1.0)
-    return w

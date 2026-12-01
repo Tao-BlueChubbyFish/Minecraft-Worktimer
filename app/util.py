@@ -92,5 +92,3 @@ def deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
-def clamp(value, low, high):
-    return low if value < low else high if value > high else value

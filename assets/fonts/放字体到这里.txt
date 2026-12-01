@@ -1,8 +1,22 @@
-把像素字体（.ttf / .otf）放到这个文件夹，程序启动时会自动加载并优先使用。
+把像素字体（.ttf / .otf / .ttc）放到这个文件夹，程序启动时会自动加载并优先使用。
+打包时这个文件夹会一起打进 exe（见 打包工程/build.spec），所以放这儿一次就够。
 
-推荐（免费可商用）：
+推荐（都是 12px 网格，跟程序内的 12px 基准一致）：
+
+  * 缝合像素字体 Fusion Pixel（SIL OFL 1.1，可商用，保留授权文件即可）
+    https://github.com/TakWolf/fusion-pixel-font/releases
+    下 fusion-pixel-font-12px-monospaced-ttf-vXXXX.zip，解压后只要
+    fusion-pixel-12px-monospaced-zh_hans.ttf 这一个（约 5MB）放进本文件夹。
+
   * Zpix 最像素
-  * 缝合像素字体 Fusion Pixel 12px
+    https://github.com/SolidZORO/zpix-pixel-font
 
-不装也能用：程序内置 5x7 点阵（数字/英文）+ 12px 点阵化中文渲染，
-效果已经很接近 MC 原生字体。
+放进来后重启程序即可生效；文件名随意，程序按加载顺序优先用新装的那一个。
+
+不装也能用：内置 5x7 点阵（数字 / 英文）+ 系统宋体 12px 无抗锯齿渲染。
+宋体在 12px 上本身就是点阵字形，观感接近 MC，但笔画只有 1px，
+那套会靠 dilate 把标题压粗一格来补。
+
+装了像素字体之后，程序会自动关掉加粗 / dilate / 字距：
+像素字体的轮廓本来就是格子，再叠这些只会把 12px 抹歪
+（判断逻辑在 pixel_font.is_bundled_family）。

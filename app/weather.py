@@ -65,10 +65,6 @@ def clear_real() -> None:
     _temp = None
 
 
-def is_real(day: date) -> bool:
-    return day.isoformat() in _overrides
-
-
 def temperature() -> float | None:
     """真实气温（℃）。没开真实天气时是 None。"""
     return _temp
@@ -90,18 +86,3 @@ def weather_of(day: date) -> str:
     return bounds[-1][1]
 
 
-def is_raining(day: date) -> bool:
-    return weather_of(day) in RAINY
-
-
-def is_snowing(day: date) -> bool:
-    return weather_of(day) in SNOWY
-
-
-def is_heavy(day: date) -> bool:
-    """大雨 / 大雪：雨丝更长更斜、雪更大更密，天色更暗。"""
-    return weather_of(day) in (DOWNPOUR, BLIZZARD)
-
-
-def label_of(day: date) -> str:
-    return LABELS[weather_of(day)]

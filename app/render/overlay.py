@@ -7,8 +7,7 @@ from __future__ import annotations
 import math
 import random
 
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QPainter
 
 from .. import pixel_font
 
@@ -42,10 +41,11 @@ def draw_plank(p: QPainter, x: int, y: int, w: int, h: int, s: int, pal: dict,
 
 def draw_firework(p: QPainter, cx: int, cy: int, s: int, t: float,
                   color: QColor, hot: QColor | None = None,
-                  radius: float = 11.0) -> None:
-    """一簇像素烟花：2×2 亮核 + 12 向三段拖尾，随 t 扩散、由白转色。
+                  radius: float = 11.0, rays: int = 16) -> None:
+    """一簇像素烟花：2×2 亮核 + 多向拖尾，随 t 扩散、由白转色。
 
-    单点撒一圈在灰底上只能读成"脏点"，所以每一向都画 3 段拖尾——有长度才像炸开。
+    单点撒一圈在灰底上只能读成"脏点"，所以每一向都画 5 段拖尾——有长度才像炸开；
+    16 向是照着 MC 烟花弹的密度定的，更少就像一片雪花。
     """
     if not (0.0 <= t <= 1.0):
         return
@@ -53,13 +53,13 @@ def draw_firework(p: QPainter, cx: int, cy: int, s: int, t: float,
     r = (1.6 + radius * t ** 0.62) * s
     core = hot if t < 0.45 else color
     fill(p, int(round(cx - s)), int(round(cy - s)), 2 * s, 2 * s, core)
-    for k in range(12):
-        ang = k * (math.pi / 6) + 0.26
-        reach = 1.0 if k % 2 == 0 else 0.78
-        for j, frac in enumerate((0.45, 0.72, 1.0)):
+    for k in range(rays):
+        ang = k * (2 * math.pi / rays) + 0.26
+        reach = 1.0 if k % 2 == 0 else 0.74
+        for j, frac in enumerate((0.30, 0.47, 0.64, 0.81, 1.0)):
             rr = r * reach * frac
-            col = hot if (j < 2 and t < 0.62) else color
-            if t > 0.82 and j == 2 and k % 3:
+            col = hot if (j < 2 and t < 0.6) else color
+            if t > 0.8 and j >= 3 and k % 3:
                 continue
             fill(p, int(round(cx + math.cos(ang) * rr)),
                  int(round(cy + math.sin(ang) * rr)), s, s, col)
@@ -111,6 +111,16 @@ def draw_choice(p: QPainter, x: int, y: int, w: int, h: int, s: int, pal: dict,
     fill(p, x + w - o, y, o, h, QColor(pal["outline"]))
     if hover:
         fill(p, x + o, y + o, w - 2 * o, h - 2 * o, QColor(255, 255, 255, 34))
-    tw, _ = pixel_font.measure_cjk(label, 9 * s, family, bold=True)
-    pixel_font.draw_cjk_vcenter(p, x + (w - tw) // 2, y + o, h - 2 * o, label,
-                                9 * s, text, family, shadow=sh, bold=True)
+    # 字号按内层净高反推：按钮只有 12 单位高，硬塞 9 单位字会顶到上下边框。
+    # 留 1 单位边距 + 1 单位投影位，放不下就一档一档收。
+    band = h - 2 * o
+    fit = 9 * s
+    while fit > 5 * s:
+        _w, ih = pixel_font.measure_cjk(label, fit, family, bold=True)
+        tp, bp = pixel_font.ink_pads(label, fit, family, bold=True)
+        if ih - tp - bp + s <= band - 2 * s:
+            break
+        fit -= s
+    tw, _ = pixel_font.measure_cjk(label, fit, family, bold=True)
+    pixel_font.draw_cjk_vcenter(p, x + (w - tw) // 2, y + o, band, label,
+                                fit, text, family, shadow=sh, bold=True)

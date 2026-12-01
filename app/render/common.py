@@ -4,13 +4,11 @@
 """
 from __future__ import annotations
 
-import math
 import random
 
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QPolygonF
+from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtGui import QColor, QImage, QPainter
 
-from .. import pixel_font
 
 _tex_cache: dict[tuple, QImage] = {}
 

@@ -13,7 +13,6 @@
 """
 from __future__ import annotations
 
-import os
 import sys
 import tempfile
 from datetime import date, datetime, time, timedelta
@@ -30,10 +29,12 @@ from PySide6.QtWidgets import QApplication          # noqa: E402
 
 app = QApplication.instance() or QApplication(sys.argv)
 
-from app import engine, quotes, theme, widget as widget_mod   # noqa: E402
+from app import engine, pixel_font, quotes                 # noqa: E402
 from app.config import Config                                 # noqa: E402
 from app.store import Store                                   # noqa: E402
 from app.widget import TimerWidget                            # noqa: E402
+
+pixel_font.load_bundled(ROOT / "assets" / "fonts")
 
 
 class _FrozenTime:

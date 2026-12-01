@@ -15,7 +15,7 @@ DEFAULT_CONFIG: dict = {
         "palette_override: 单独覆盖某个颜色，键见 docs/环境配置说明.md",
         "autostart: true = 开机自启（写入注册表 Run 项），保存后重启生效",
         "ui.pixel_scale: 像素块尺寸，0 = 按屏幕分辨率自动（2560x1440 → 2）",
-        "ui.size_tier: 窗口尺寸档位，small（迷你窄条）/ standard（标准）/ large（大）",
+        "ui.size_tier: 窗口尺寸档位，mini（只有一条进度条）/ small（迷你窄条）/ standard（标准）/ large（大）",
         "ui.progress_style: 进度条样式，meadow（草地生长，默认）/ plain（纯色填充）",
         "ui.daylight_tint: true = 草皮/泥土/天空颜色随钟点变化，云会飘；false = 固定正午天色",
         "ui.sky_mode: work（默认）= 一天的天色压缩到你的上班时段里走完；clock = 按真实钟点",
@@ -24,6 +24,9 @@ DEFAULT_CONFIG: dict = {
         "ui.sod_roll_idle: true = 不推进时草皮卷也慢慢转，看起来是活的",
         "ui.sod_roll_idle_speed: 待机时每秒转多少圈（默认 0.012 ≈ 80 秒一圈，大了就像原地打转）",
         "ui.quote: true = 标准/大档在进度条下面显示一行每日一句（小档不显示）",
+        "ui.countdown_seconds: true = 倒计时精确到秒（外观菜单里开关，小档不生效）",
+        "ui.language: zh / en，界面语言",
+        "ui.snap_edges: true = 拖出可用区域（出屏 / 压到任务栏）松手时拉回来贴边；系统菜单里可关",
         "ui.quote_shuffle: true = 先按固定种子洗牌再按日期取，看不出顺序；false = 按列表顺序轮",
         "ui.quotes: 自定义句子列表，留空 [] 用内置的 481 句（含米哈游台词），跨天自动换",
         "ui.right_click_action: 右键行为，passthrough（临时穿透）或 menu（右键菜单）",
@@ -35,6 +38,10 @@ DEFAULT_CONFIG: dict = {
         "schedule.workdays: 哪几天上班，1=周一 ... 7=周日。单休、周六休周日上班都能配，至少留一天",
         "schedule.offwork_time: 下班时刻（HH:MM）。留空 = 还没选过，按 onsite_hours 推算；",
         "                     在设置里选过一次之后就一直用它",
+        "schedule.onsite_hours: 在岗总时长（小时，含午休）。下班时刻留空时，下班 = 上班 + 这个数",
+        "schedule.offwork_anchor: offwork_time 是对着哪个上班时间设的（HH:MM）。弹性上班时按偏移平移",
+        "schedule.onsite_mode: onsite_hours 的口径。gross = 含午休（默认，在岗 8 小时 = 8 点到 4 点）；",
+        "                      net = 净工作时长（老配置的口径，读进来时已自动换算成 gross）",
         "schedule.lunch_minutes: 午休时长（分钟）。午休结束 = 午休开始 + 这个时长",
         "schedule.remember_start: true = 每天自动用 default_work_start 登记，不再弹窗问",
         "weather: mode=random 按日期播种（默认）/ real 用真实天气；place=用户填的城市名；",
@@ -61,6 +68,9 @@ DEFAULT_CONFIG: dict = {
         "sod_roll_idle": True,
         "sod_roll_idle_speed": 0.012,
         "quote": True,
+        "countdown_seconds": False,
+        "snap_edges": True,
+        "language": "zh",
         "quote_shuffle": True,
         "quotes": [],
         "fx": {
@@ -79,7 +89,9 @@ DEFAULT_CONFIG: dict = {
     "schedule": {
         "default_work_start": "09:00",
         "offwork_time": "",
+        "offwork_anchor": "",     # 这个下班时刻是对着几点上班设的（弹性上班按偏移平移）
         "onsite_hours": 9.0,
+        "onsite_mode": "gross",
         "lunch_start": "12:00",
         "lunch_minutes": 60,
         "lunch_end": "13:00",
@@ -91,7 +103,6 @@ DEFAULT_CONFIG: dict = {
     "weather": {
         "mode": "random",      # random = 按日期播种；real = 用真实天气
         "place": "",           # 用户填的城市名
-        "shown": "",           # 天气服务返回的标准地名，显示用
         "asked": False,        # 是否已经问过「要不要真实天气」
         "fetched_day": "",     # 最近一次取到的是哪一天，跨天要重取
         "fetched_ts": 0.0,     # 最近一次取到的时间戳；超过 3 小时重取一次
@@ -181,7 +192,9 @@ def _coerce_types(cfg: dict) -> dict:
     ui["always_on_top"] = bool(ui.get("always_on_top", True))
     if ui.get("right_click_action") not in ("passthrough", "menu"):
         ui["right_click_action"] = "passthrough"
-    if ui.get("size_tier") not in ("small", "standard", "large"):
+    # 白名单要和 consts.TIERS 保持一致：漏一个档位，选了它重启就退回标准档。
+    # 2026-12-01 就漏了 mini —— 切到迷你档、关掉、再开，变回标准档。
+    if ui.get("size_tier") not in ("mini", "small", "standard", "large"):
         ui["size_tier"] = "standard"
     if ui.get("progress_style") not in ("meadow", "plain"):
         ui["progress_style"] = "meadow"
@@ -225,15 +238,15 @@ def _coerce_types(cfg: dict) -> dict:
 
     sc = cfg.get("schedule") or {}
     sc["onsite_hours"] = max(1.0, min(24.0, as_float(sc.get("onsite_hours"), 9.0)))
+    # 在岗时长的口径：gross = 含午休（新），net = 净时长（老）。手改写错了按新的算
+    if sc.get("onsite_mode") not in ("gross", "net"):
+        sc["onsite_mode"] = "gross"
     # 下班时刻：用户选过就是一个 HH:MM；空字符串 = 还没选过，按在岗时长推算
     off = str(sc.get("offwork_time") or "").strip()
     sc["offwork_time"] = _hhmm(off, "") if ":" in off else ""
     sc["lunch_start"] = _hhmm(sc.get("lunch_start"), "12:00")
-    # 午休时长是主键；老配置里只有 lunch_end 的，用 start/end 反推时长
-    if "lunch_minutes" in sc:
-        sc["lunch_minutes"] = max(0, min(240, as_int(sc.get("lunch_minutes"), 60)))
-    else:
-        sc["lunch_minutes"] = _span_minutes(sc.get("lunch_start"), sc.get("lunch_end"), 60)
+    # 午休时长是主键（老配置只有 lunch_end 的，在 Config._migrate 里已经换算过了）
+    sc["lunch_minutes"] = max(0, min(240, as_int(sc.get("lunch_minutes"), 60)))
     sc["lunch_end"] = _add_minutes(sc["lunch_start"], sc["lunch_minutes"])
     sc["workdays"] = _workdays(sc.get("workdays"))
     sc["ask_start_on_launch"] = bool(sc.get("ask_start_on_launch", True))
@@ -246,7 +259,7 @@ def _coerce_types(cfg: dict) -> dict:
         w = {}
     if w.get("mode") not in ("random", "real"):
         w["mode"] = "random"
-    for key in ("place", "shown", "fetched_day", "code"):
+    for key in ("place", "fetched_day", "code"):
         if not isinstance(w.get(key), str):
             w[key] = ""
     w["asked"] = bool(w.get("asked", False))
@@ -259,6 +272,43 @@ def _coerce_types(cfg: dict) -> dict:
     return cfg
 
 
+def _migrate(raw: dict) -> bool:
+    """把老写法的配置改成当前写法，返回是否改动过（改过就要落盘）。
+
+    必须在 ``deep_merge(DEFAULT_CONFIG, raw)`` **之前**跑：默认值一注进去，
+    就分不清“用户没写过这个键”和“用户写的就是默认值”了。
+    """
+    sc = raw.get("schedule")
+    if not isinstance(sc, dict):
+        return False
+    touched = False
+    # 更早的配置只有 lunch_start/lunch_end，没有 lunch_minutes：
+    # 用两者的差反推时长。这一段原先是 _coerce_types 里的 else 分支，
+    # 但那时 merge 已经把默认的 60 注进 lunch_minutes，else 永远走不到，等于没生效；
+    # 移到 raw 上判断才真的管用。
+    if "lunch_minutes" not in sc and "lunch_end" in sc:
+        sc["lunch_minutes"] = _span_minutes(sc.get("lunch_start"), sc.get("lunch_end"), 60)
+        touched = True
+    # onsite_hours 从"净工作时长"改成"含午休的总时长"（2026-11-26）。
+    # 老值补上午休换算成新口径，这样原有的下班时刻一分不差。
+    if "onsite_mode" not in sc:
+        if "onsite_hours" not in sc:
+            sc["onsite_mode"] = "gross"        # 没自己改过，默认值直接按新口径理解
+        else:
+            try:
+                lunch = float(sc.get("lunch_minutes", 60))
+            except (TypeError, ValueError):
+                lunch = 60.0
+            try:
+                hours = float(sc["onsite_hours"]) + lunch / 60.0
+            except (TypeError, ValueError):
+                hours = 9.0
+            sc["onsite_hours"] = round(max(1.0, min(24.0, hours)), 2)
+            sc["onsite_mode"] = "gross"
+        touched = True
+    return touched
+
+
 class Config:
     def __init__(self, path: Path | None = None):
         self.path = path or util.config_path()
@@ -268,6 +318,11 @@ class Config:
 
     def load(self) -> None:
         self.raw = util.read_json(self.path)
+        if _migrate(self.raw):
+            # 迁移结果要落盘，否则每次启动都重算一遍
+            self.data = _coerce_types(util.deep_merge(DEFAULT_CONFIG, self.raw))
+            self.save()
+            return
         merged = util.deep_merge(DEFAULT_CONFIG, self.raw)
         self.data = _coerce_types(merged)
 

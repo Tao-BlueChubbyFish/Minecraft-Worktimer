@@ -7,12 +7,10 @@ from __future__ import annotations
 import math
 import random
 
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QPolygonF
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, qAlpha
 
-from .. import pixel_font
 
-from .palette import c  # noqa: E402
 from .common import fill  # noqa: E402
 
 _cloud_cache: dict[tuple, QImage] = {}
@@ -24,9 +22,11 @@ _SKY_CURVE = (
     (0.0, "#111c30", "#17243c", "#1e2d47", "#3d4a60", "#333e51", 1.0),
     (4.6, "#1a2440", "#2b3054", "#5c4a63", "#4e4657", "#3f3948", 0.9),
     (6.2, "#5d6fa6", "#a2819a", "#e8a97f", "#f6d9c8", "#d9bda9", 0.15),
-    (7.6, "#6a9bd4", "#8fb8e4", "#bcd6ee", "#f4f8ff", "#dbe6f7", 0.0),
-    (11.0, "#4d8ad0", "#6ba4e0", "#9cc6ee", "#ffffff", "#e6eefa", 0.0),
-    (14.5, "#5290d2", "#72a9e2", "#a2c8ec", "#fdfeff", "#e3ecf8", 0.0),
+    # 白天三段比原来略饱和、略亮一档（S×1.06 / V×1.03）；日出日落那两段不动——
+    # 它们本来就偏暖偏艳，再提就成了"调色盘"，也是整窗唯一会扎眼的地方。
+    (7.6, "#679cda", "#8ebbeb", "#bfdbf5", "#f4f8ff", "#dbe6f7", 0.0),
+    (11.0, "#478ad6", "#67a5e7", "#9cc9f5", "#ffffff", "#e6eefa", 0.0),
+    (14.5, "#4d90d8", "#6eabe9", "#a2ccf3", "#fdfeff", "#e3ecf8", 0.0),
     (17.6, "#5f7fb8", "#a88b9a", "#ecac83", "#fbe0cc", "#e0c6b2", 0.0),
     (18.6, "#5b5fa2", "#b0708c", "#f0955f", "#ffd0ae", "#dcae91", 0.02),
     (19.6, "#3a3560", "#7d4f6e", "#c46a55", "#d99e86", "#b58270", 0.12),
@@ -85,7 +85,10 @@ def _mix(a: str, b: str, t: float) -> QColor:
 
 
 def sky_at(hour: float, mul: float = 1.0) -> tuple[list[QColor], QColor, QColor, float]:
-    """返回 (三段天色, 云色, 云影, 星空浓度)。mul 用来整体压暗（深色配色用）。"""
+    """返回 (三段天色, 云色, 云影, 星空浓度)。mul 用来整体压暗（深色配色用）。
+
+    这三段是**控制点**，不是最终画出来的条纹——`_draw_sky` 按每一行在它们之间取色。
+    """
     h = hour % 24.0
     h0, h1 = _SKY_CURVE[0][0], _SKY_CURVE[1][0]
     t = 0.0
@@ -112,8 +115,68 @@ def sky_at(hour: float, mul: float = 1.0) -> tuple[list[QColor], QColor, QColor,
         _mix(_SKY_CURVE[4][5], _SKY_CURVE[4][5], 0), 0.0
 
 
+def _puff_mask(w: int, h: int, rng: random.Random) -> set[tuple[int, int]]:
+    """一朵小云的轮廓：底部两层满宽，往上收成一个拱顶。
+
+    返回的是坐标集合，方便几朵云并成一大块——直接往同一张图上叠着画的话，
+    后一朵的底边暗色会横穿前一朵的云身。
+
+    顶上原来是一道很宽的横梁（13 宽的云，顶行就有 8 格平），并成大片之后
+    顶上全是长条平台，远看就是一摞砖。这里改成**拱顶**：最上一行只留 2~4 格，
+    往下逐行放宽，左右各自随机多鼓一格，收成自然的圆肩。
+    """
+    cells: set[tuple[int, int]] = set()
+    for x in range(w):
+        cells.add((x, h - 1))
+        if h >= 2:
+            cells.add((x, h - 2))
+    rows = h - 2
+    if rows <= 0:
+        return cells
+    top_w = max(3, min(4, w // 3))          # 顶冠宽 3~4 格
+    li0 = (w - top_w) // 2
+    ri0 = w - top_w - li0
+    for y in range(rows):
+        t = y / max(1, rows - 1)            # 0 = 顶，1 = 紧贴满宽那一行
+        li = int(round(li0 * (1.0 - t)))
+        ri = int(round(ri0 * (1.0 - t)))
+        if 0 < y < rows - 1:                # 肩线别是笔直的斜线，偶尔鼓一格
+            if li > 1 and rng.random() < 0.28:
+                li -= 1
+            if ri > 1 and rng.random() < 0.28:
+                ri -= 1
+        for x in range(li, w - ri):
+            cells.add((x, y))
+    if w >= 11 and rows >= 3:
+        # 顶冠中间挖一格：一个拱顶变两个鼓包。只在顶冠是奇数格、且够宽时挖，
+        # 不然左右两半不一样大，看着像磕掉一块。
+        top = [x for x in range(w) if (x, 0) in cells]
+        if len(top) >= 5 and len(top) % 2 == 1:
+            cells.discard((top[len(top) // 2], 0))
+    return cells
+
+
+def _mixq(a: QColor, b: QColor, t: float) -> QColor:
+    """两个 QColor 之间取插值（t=0 是 a，t=1 是 b）。"""
+    return QColor(
+        int(a.red() + (b.red() - a.red()) * t),
+        int(a.green() + (b.green() - a.green()) * t),
+        int(a.blue() + (b.blue() - a.blue()) * t),
+    )
+
+
 def _cloud_img(cw: int, ch: int, col: str, shade: str, seed: int) -> QImage:
-    """像素云：底部两层满宽，往上逐层内收，顶上一两个凸起。"""
+    """像素云：小云一朵，大云把两三朵小云并起来。
+
+    一朵小云很好看，拉宽到三十格就成了一块白板——顶上要么平、要么一排 1px 小齿。
+    真实的积云本来就是好几团并成的，所以宽云直接并两三朵，各自错开一两格高，
+    轮廓自然就有了起伏和层次，还不用另造一套画法。
+
+    明暗照 Terraria 的处理：**光源在左上**，所以每一列只看它自己那一列的顶和底——
+    顶上 1~2 行是受光面（最亮），贴着底沿的 1~2 行是暗面，中间是云身。
+    顶面最亮 + 云身压一档 + 底沿压两档，一共 4 个色阶，正好是这条尺度能读出来的上限；
+    再多就成了渐变，像素风最忌这个。暗面跟着底沿走、不描整圈：描整圈云就成了一块贴纸。
+    """
     key = (cw, ch, col, shade, seed)
     hit = _cloud_cache.get(key)
     if hit is not None:
@@ -122,35 +185,54 @@ def _cloud_img(cw: int, ch: int, col: str, shade: str, seed: int) -> QImage:
     img = QImage(max(1, cw), max(1, ch), QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(Qt.GlobalColor.transparent)
     c0, cs = QColor(col), QColor(shade)
-    hi = QColor(col).lighter(103)
+    body = _mixq(c0, cs, 0.55)     # 云身：比顶面压一档，白顶才立得起来
+    low = cs                       # 底沿外的一行
+    bot = cs.darker(104)           # 最底一行，压住云底
 
     def put(x: int, y: int, c: QColor) -> None:
         if 0 <= x < cw and 0 <= y < ch:
             img.setPixelColor(x, y, c)
 
-    bottom = ch - 1
-    for x in range(cw):
-        put(x, bottom, cs)
-        put(x, bottom - 1, c0)
-    # 往上逐层内收，左右收得不一样才像自然云
-    li = ri = 0
-    for i in range(2, ch):
-        li = min(li + rng.randint(0, 1), max(0, cw // 2 - 1))
-        ri = min(ri + rng.randint(0, 1), max(0, cw // 2 - 1))
-        for x in range(li, cw - ri):
-            put(x, bottom - i, hi if i >= 3 else c0)
-    # 顶部凸起
-    if ch >= 4:
-        for x in range(li, cw - ri):
-            img.setPixelColor(x, 0, Qt.GlobalColor.transparent)
-        h1 = li
-        for x in range(h1, min(cw - ri, h1 + rng.randint(4, 6))):
-            put(x, 0, hi)
-        h2 = h1 + rng.randint(4, 6)
-        for x in range(h2, min(cw - ri, h2 + rng.randint(3, 5))):
-            put(x, 0, hi)
-    for x, y in ((0, bottom), (cw - 1, bottom)):
-        img.setPixelColor(x, y, Qt.GlobalColor.transparent)
+    parts = 3 if cw >= 24 else (2 if cw >= 17 else 1)
+    masks: list[tuple[int, int, set[tuple[int, int]]]] = []
+    if parts == 1:
+        masks.append((0, 0, _puff_mask(cw, ch, rng)))
+    else:
+        overlap = 0.28
+        w0 = max(7, int(round(cw / (parts - overlap * (parts - 1)))))
+        xs = [0]
+        for _ in range(parts - 1):
+            xs.append(int(round(xs[-1] + w0 * (1 - overlap))))
+        xs[-1] = max(0, cw - w0)
+        # 中间那团最高，两侧各矮一格。拱顶本身已经带起伏，再差两格就成了尖塔——
+        # 宽云也不例外，宁可让三团一样高，也好过中间顶出一个山头。
+        mid = len(xs) // 2
+        for i, x0 in enumerate(xs):
+            h = ch if i == mid else max(3, ch - 1)
+            masks.append((x0, ch - h, _puff_mask(w0, h, rng)))
+    cells: set[tuple[int, int]] = set()
+    for x0, y0, m in masks:
+        for (x, y) in m:
+            cells.add((x0 + x, y0 + y))
+    # 每一列自己的顶和底：并起来的云底沿是台阶状的，暗面得跟着它走，
+    # 按整张图的底边画一条直线的话，云就又变成一块砖了。
+    top: dict[int, int] = {}
+    btm: dict[int, int] = {}
+    for (x, y) in cells:
+        if y < top.get(x, ch):
+            top[x] = y
+        if y > btm.get(x, -1):
+            btm[x] = y
+    deep = ch >= 8                  # 高一点的云才用两行暗面，矮云两行就占满了
+    for (x, y) in cells:
+        if y <= top[x] + 1:
+            put(x, y, c0)
+        elif y >= btm[x] - 1:
+            put(x, y, bot if (deep and y == btm[x]) else low)
+        else:
+            put(x, y, body)
+    for x in (0, cw - 1):                    # 两个底角削掉，不然是两块直角
+        img.setPixelColor(x, ch - 1, Qt.GlobalColor.transparent)
     if len(_cloud_cache) > 64:
         _cloud_cache.clear()
     _cloud_cache[key] = img
@@ -172,15 +254,56 @@ _CLOUD_PX_PER_SEC = 1.0 / 3.0
 _CLOUD_SPEEDS = (0.4, 0.75, 1.3, 2.2)
 
 
+def _round_corners(img: QImage) -> QImage:
+    """把云外轮廓的外凸角削掉 1 像素，凹角不动。
+
+    云是一块块方块拼起来的，直角在这个尺度上就是"刀切"的边。削掉一格外凸角，
+    轮廓就带一点圆意——只削外凸的角，且只削 1px，不做圆角矩形。
+    凹角千万别动：一动云的层次就塌进云身里，看着像被虫蛀了。
+
+    只在 S 为偶数时调用：奇数倍率下 1px 落不到整数格上，削完反而撒成锯齿。
+    """
+    w, h = img.width(), img.height()
+    solid = [[qAlpha(img.pixel(x, y)) > 0 for x in range(w)] for y in range(h)]
+    out = img.copy()
+
+    def empty(x: int, y: int) -> bool:
+        return not (0 <= x < w and 0 <= y < h) or not solid[y][x]
+
+    for y in range(h):
+        for x in range(w):
+            if not solid[y][x]:
+                continue
+            if ((empty(x - 1, y) and empty(x, y - 1))
+                    or (empty(x + 1, y) and empty(x, y - 1))
+                    or (empty(x - 1, y) and empty(x, y + 1))
+                    or (empty(x + 1, y) and empty(x, y + 1))):
+                out.setPixelColor(x, y, QColor(0, 0, 0, 0))
+    return out
+
+
 def _draw_sky(p: QPainter, ix: int, iy: int, iw: int, sky_u: int, s: int,
               hour: float, secs: float, seed_day: int, mul: float,
-              moon: bool = True, clouds: bool = True) -> list[QColor]:
+              moon: bool = True, clouds: bool = True, sun: bool = True,
+              cloud_mul: float = 1.0) -> list[QColor]:
     bands, cloud, shade, star = sky_at(hour, mul)
-    n = len(bands)
-    for i, col in enumerate(bands):
-        y0 = iy + (sky_u * i) // n * s
-        y1 = iy + (sky_u * (i + 1)) // n * s
-        fill(p, ix, y0, iw, max(1, y1 - y0), col)
+    # 逐行插值：数据表只给天顶 / 中天 / 地平三色，条子上按**每一行**取色。
+    # 早先是把三色摊成几段纯色条，分段处那两道硬边比渐变更抢眼——
+    # 天空本来就该是连续的，这里不省这十几行 fill。
+    last = len(bands) - 1
+    for row in range(sky_u):
+        t = (row / (sky_u - 1) * last) if sky_u > 1 else 0.0
+        if last > 0:
+            a = min(int(t), last - 1)
+            col = _mixq(bands[a], bands[a + 1], t - a)
+        else:
+            col = bands[0]
+        fill(p, ix, iy + row * s, iw, s, col)
+
+    # 太阳：白天在天上从左走到右。画在云之前，于是云会从它前面飘过去。
+    # 上界卡在月亮之前（18.2），否则傍晚有几十分钟两个圆盘一起挂在天上。
+    if sun and 6.0 <= hour < 18.1:
+        _draw_sun(p, ix, iy, iw, sky_u, s, hour)
 
     # 月亮：日落之后挂上，画在云之前，于是云会从它前面飘过去
     if moon and hour >= 18.2 and sky_u >= 6:
@@ -206,15 +329,30 @@ def _draw_sky(p: QPainter, ix: int, iy: int, iw: int, sky_u: int, s: int,
     # 先洗一遍快慢档：保证同一天里必定有快的也有慢的，不靠运气
     tiers = list(_CLOUD_SPEEDS)
     rng.shuffle(tiers)
-    for i in range(max(1, int(total // (32 if tall else 45)))):
-        cw = rng.randint(9, 14) if tall else rng.randint(7, 11)
-        ch = 3 if sky_u < 6 else (6 if tall else 4)
+    # 云量随天气走：晴天只留几朵，阴雨天铺满。以前四种天气云一样多，
+    # 只能靠压色分辨，看着就是"同一片天换了滤镜"。
+    every = 32 if tall else 45
+    n_cloud = max(1, int(total / every * max(0.15, cloud_mul)))
+    for i in range(n_cloud):
+        # 体型分两档：多数是小云，约三分之一是整片积云。
+        # 天上只有一种尺寸的云，看久了像一排贴纸；有了大小才有远近和层次。
+        if rng.random() < 0.34:
+            cw = rng.randint(24, 38) if tall else rng.randint(18, 28)
+            ch = 9 if tall else 6
+        else:
+            cw = rng.randint(9, 14) if tall else rng.randint(7, 11)
+            ch = 6 if tall else 4
+        if sky_u < 6:
+            ch = 3
         if ch + 2 > sky_u:
             ch = max(2, sky_u - 2)
+        cw = max(5, min(cw, int(total * 0.5)))
         base = rng.uniform(0, total + cw)
         # 这朵云自己那一档快慢，再抖 ±8%：两朵同档的云也不会像被同一根绳拖着走。
         # 速度先由"像素/秒"折算回单位（画的时候按单位算、按像素落）。
         speed = (_CLOUD_PX_PER_SEC / s) * tiers[i % len(tiers)] * rng.uniform(0.92, 1.08)
+        if cw >= 18:
+            speed *= 0.6                # 大片积云走得慢：云越大，看着越沉
         cx = (base + secs * speed) % (total + cw) - cw
         y = iy + (1 + rng.randint(0, max(0, sky_u - ch - 3))) * s
         key = (cw, ch, cloud.name(), shade.name(), seed_day * 31 + i, s)
@@ -224,6 +362,10 @@ def _draw_sky(p: QPainter, ix: int, iy: int, iw: int, sky_u: int, s: int,
                              seed_day * 31 + i).scaled(
                 cw * s, ch * s, Qt.AspectRatioMode.IgnoreAspectRatio,
                 Qt.TransformationMode.FastTransformation)
+            # 圆角放在缩放之后做：源图 1 像素就是一整格，削它等于削掉一整个单位，
+            # 太狠；缩到屏幕像素再削，才是真的"1px 圆角"。
+            if s % 2 == 0:
+                img = _round_corners(img)
             if len(_scaled_cache) > 64:
                 _scaled_cache.clear()
             _scaled_cache[key] = img
@@ -236,6 +378,34 @@ def _draw_sky(p: QPainter, ix: int, iy: int, iw: int, sky_u: int, s: int,
 # 花色：每种花一个像素花冠图案，a=花瓣 b=花心/暗部 '.'=透明。
 # 花冠边长就是它的"体型"——宽度决定同层里下一朵要让出多远，高度决定它站哪一层。
 # 所以这里不再单独记高度范围。
+
+
+def _draw_sun(p: QPainter, ix: int, iy: int, iw: int, sky_u: int, s: int,
+              hour: float) -> None:
+    """白天的太阳：一枚暖黄的圆盘，位置跟着钟点从左走到右。
+
+    和月亮同一套画法（圆盘 + 十字光晕 + 内圈提亮），只是颜色反过来、
+    而且会移动——不动的话它就是个黄点，动起来才像"这一天在走"。
+    """
+    if sky_u < 6:
+        return
+    r = max(2, sky_u // 7)
+    t = max(0.0, min(1.0, (hour - 6.0) / 12.0))
+    cx = ix + int((0.12 + 0.76 * t) * iw) // s * s
+    cy = iy + (r + 2) * s
+    halo = QColor("#ffe9a0")
+    halo.setAlpha(34)
+    hw = r + 1
+    fill(p, cx - hw * s, cy - s, (2 * hw + 1) * s, 3 * s, halo)
+    fill(p, cx - s, cy - hw * s, 3 * s, (2 * hw + 1) * s, halo)
+    core = QColor("#fff8cf")
+    edge = QColor("#ffe066")
+    inner = (r - 1) * (r - 1)
+    for uy in range(-r, r + 1):
+        for ux in range(-r, r + 1):
+            d2 = ux * ux + uy * uy
+            if d2 <= r * r + 1:
+                fill(p, cx + ux * s, cy + uy * s, s, s, core if d2 <= inner else edge)
 
 
 def _draw_moon(p: QPainter, ix: int, iy: int, iw: int, sky_u: int, s: int) -> None:

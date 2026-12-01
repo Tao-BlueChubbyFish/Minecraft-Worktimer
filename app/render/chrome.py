@@ -11,7 +11,6 @@ import random
 from PySide6.QtCore import QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QPolygonF
 
-from .. import pixel_font
 
 from .common import _scaled, fill, texture  # noqa: E402
 
@@ -22,7 +21,7 @@ _NO_CACHE = os.environ.get("MCW_NO_CACHE") == "1"
 
 
 def iso_block(pal: dict, size: int = 16, seed: int = 5) -> QImage:
-    """等距投影的草方块（和 MC 物品栏里拿在手上的那个一样），size 建议 16。
+    """等距投影的草方块，视角照 MC 物品栏那种斜俯视，size 建议 16。
 
     顶面草绿、左侧泥土偏暗、右侧泥土偏亮，四面自动描黑边；噪声只用同一色系
     的微调，避免纹理把立方体的体块感打散。
@@ -110,7 +109,8 @@ def _snow_cap(p: QPainter, x: int, y: int, w: int, h: int, s: int,
     雪从它四个角露出来，看着就像方块被冻在冰里。
     """
     # 五档冷暖拉开的雪：纯白受光面 → 雪体 → 逼近底沿越来越冷。
-    # 原来五档都挤在近白里，等于没层次；层次要读得出来，明度必须真拉开。
+    # 五档都挤在近白里等于没层次，明度必须真拉开。
+    # 试过插到九档（每格一档），雪面变成一片平滑渐变，像奶油不像雪——像素味全没了，退回五档。
     white = QColor("#ffffff")
     snow_hi = QColor("#eaf4ff")
     snow = QColor("#d3e5f7")
@@ -207,12 +207,56 @@ def draw_image_outlined(p: QPainter, x: int, y: int, size_px: int, img: QImage, 
     fill(p, x + size_px - s, y, s, size_px, o)
 
 
-def draw_menu_icon(p: QPainter, x: int, y: int, s: int, color: QColor) -> None:
-    """三横线菜单图标（9x9 点阵，1 单位粗）。"""
+_GEAR_CACHE: dict[tuple[int, str], QImage] = {}
+
+
+def _gear_img(size_px: int, color: QColor) -> QImage:
+    """齿轮点阵按 (尺寸, 颜色) 缓存：正常一帧只画一次，但烟花那 60fps 不能现算。"""
+    key = (size_px, color.name())
+    hit = _GEAR_CACHE.get(key)
+    if hit is not None:
+        return hit
+    img = QImage(size_px, size_px, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(Qt.GlobalColor.transparent)
+    c = (size_px - 1) / 2.0
+    r_hole = size_px * 0.13
+    r_in = size_px * 0.31
+    r_out = size_px * 0.46
+    teeth = 8
+    for iy in range(size_px):
+        for ix in range(size_px):
+            dx, dy = ix - c, iy - c
+            d = math.hypot(dx, dy)
+            if d < r_hole or d > r_out:
+                continue
+            k = math.cos(teeth * math.atan2(dy, dx))
+            limit = r_in + (r_out - r_in) * max(0.0, min(1.0, (k + 0.55) / 1.1))
+            if d <= limit:
+                img.setPixelColor(ix, iy, color)
+    if len(_GEAR_CACHE) > 16:
+        _GEAR_CACHE.clear()
+    _GEAR_CACHE[key] = img
+    return img
+
+
+def draw_gear_icon(p: QPainter, x: int, y: int, size_px: int, color: QColor) -> None:
+    """齿轮图标：一个像素一格，按极坐标现算，八齿 + 中心轴孔。
+
+    手绘点阵在这个尺寸上怎么排都像"方块里挖了个洞"（4 齿太钝、8 齿一挤就糊），
+    所以形状交给半径：齿顶与齿谷两条半径之间按角度插值，8 个齿刚好在 18px 上分得开。
+    """
+    p.drawImage(QPoint(x, y), _gear_img(max(5, int(size_px)), color))
+
+
+def draw_tray_icon(p: QPainter, x: int, y: int, s: int, color: QColor) -> None:
+    """收起图标：一条横线，和 Windows 标题栏的最小化按钮一个样子（9x9 点阵）。
+
+    别自创图形：试过"下三角 + 托盘"，缩到 9 格读起来像加号。系统里那条横线
+    人人认识，照抄最省事。
+    """
     p.setPen(Qt.NoPen)
     p.setBrush(color)
-    for row in (1, 4, 7):
-        p.drawRect(QRect(x, y + row * s, 9 * s, s))
+    p.drawRect(QRect(x + s, y + 4 * s, 7 * s, s))
 
 
 def pixmap_icon(pal: dict, size: int = 64) -> QPixmap:

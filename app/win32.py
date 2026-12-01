@@ -1,4 +1,4 @@
-"""Win32 相关：鼠标穿透、置顶、开机自启、Alt+Tab 隐藏。
+"""Win32 相关：鼠标穿透、置顶、开机自启。
 
 用 SetWindowLong 直接改扩展样式，而不是 Qt 的 setWindowFlag：
 后者会重建原生窗口，导致置顶丢失、闪烁、坐标抖动。BongoCat Mover 这类
@@ -15,10 +15,7 @@ from . import util
 GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
-WS_EX_TOOLWINDOW = 0x00000080
-WS_EX_TOPMOST = 0x00000008
 
-HWND_TOPMOST = -1
 SWP_NOMOVE = 0x0002
 SWP_NOSIZE = 0x0001
 SWP_NOACTIVATE = 0x0010
@@ -84,18 +81,6 @@ def set_topmost(hwnd: int, enable: bool) -> None:
     if _user32 is None or not hwnd:
         return
     _topmost(hwnd, enable)
-
-
-def hide_from_alt_tab(hwnd: int) -> None:
-    """加 TOOLWINDOW 扩展样式，Alt+Tab / 任务栏里不出现这个小挂件。"""
-    getter, setter = _style_funcs()
-    if not getter or not hwnd:
-        return
-    try:
-        style = getter(hwnd, GWL_EXSTYLE)
-        setter(hwnd, GWL_EXSTYLE, style | WS_EX_TOOLWINDOW)
-    except Exception:
-        pass
 
 
 # ---------------------------------------------------------------- 开机自启

@@ -64,7 +64,6 @@ def main() -> None:
     height = (L["bar_h"] + 8) * S
     left = (L["pad"] - 4) * S
     width = w.W_UNITS * S - 2 * left
-    family = pixel_font.pixel_family()
 
     rows = []
     for hhmm in MOMENTS:

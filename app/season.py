@@ -15,7 +15,6 @@ from __future__ import annotations
 from datetime import date
 
 SPRING, SUMMER, AUTUMN, WINTER = "spring", "summer", "autumn", "winter"
-ORDER = (SPRING, SUMMER, AUTUMN, WINTER)
 LABELS = {SPRING: "春", SUMMER: "夏", AUTUMN: "秋", WINTER: "冬"}
 
 
@@ -44,10 +43,6 @@ TINTS: dict[str, tuple[float, float, float]] = {
 
 def tint(season: str) -> tuple[float, float, float]:
     return TINTS.get(season, (0.0, 1.0, 1.0))
-
-
-def is_winter(season: str) -> bool:
-    return season == WINTER
 
 
 # 天色跨度倍数：把「上班 → 入夜」这段拉长或压短。

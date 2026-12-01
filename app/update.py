@@ -19,6 +19,8 @@ from PySide6.QtNetwork import (QNetworkAccessManager, QNetworkProxyFactory,
 
 from . import __version__
 
+from .i18n import t
+
 # 仓库里的版本文件。改仓库名/分支时只改这两行。
 RAW = "https://raw.githubusercontent.com/Tao-BlueChubbyFish/Minecraft-Worktimer/main/latest.json"
 CDN = "https://cdn.jsdelivr.net/gh/Tao-BlueChubbyFish/Minecraft-Worktimer@main/latest.json"
@@ -144,7 +146,7 @@ class UpdateFetcher(QObject):
     给用户的是一串看不懂的错误。所以只做最稳的那半截：
 
     文件送到旧版同一个文件夹里，用户关掉本程序、双击新的就行。
-    config.json 和 data.json 全程不碰，台账一个字节都不会丢。
+    config.json 和 data.json 全程不碰，记录一个字节都不会丢。
     """
 
     progress = Signal(int, int)      # (已下载, 总量)；总量未知时给 0
@@ -170,7 +172,7 @@ class UpdateFetcher(QObject):
             self._fh = open(self._path, "wb")
         except OSError:
             self._dead = True
-            self.failed.emit("这个文件夹写不进去，请手动下载")
+            self.failed.emit(t("这个文件夹写不进去，请手动下载"))
             return
         if self._nam is None:
             QNetworkProxyFactory.setUseSystemConfiguration(True)
@@ -196,13 +198,41 @@ class UpdateFetcher(QObject):
         from pathlib import Path
 
         base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path.cwd()
-        tag = f"MCWorkTimer_v{self._version}.exe" if self._version else "MCWorkTimer_new.exe"
-        path = base / tag
+        # 附件是 zip 包时先按原样落盘，下完再解出里面的 exe。
+        # 按 .exe 存一个 zip 会让用户双击到「不是有效的应用程序」。
+        suffix = ".zip" if self._url.lower().endswith(".zip") else ".exe"
+        stem = (f"MCWorkTimer_v{self._version}" if self._version else "MCWorkTimer_new") + suffix
+        path = base / stem
         n = 2
         while path.exists():
-            path = base / (tag[:-4] + f"_{n}.exe")
+            path = base / (stem[: -len(suffix)] + f"_{n}{suffix}")
             n += 1
         return str(path)
+
+    def _unwrap(self, path: str) -> str:
+        """zip 包装的是「一层文件夹 + exe + 使用说明」，这里把 exe 解到同级。
+
+        自动更新的目的就是「下来就能双击」，不该让人自己解压。
+        解不出来就原样返回（用户还能手动打开那个 zip）。
+        """
+        import os
+        import shutil
+        import zipfile
+
+        if not path.lower().endswith(".zip"):
+            return path
+        try:
+            with zipfile.ZipFile(path) as z:
+                name = next((n for n in z.namelist() if n.lower().endswith(".exe")), "")
+                if not name:
+                    return path
+                out = os.path.join(os.path.dirname(path), os.path.basename(name))
+                with z.open(name) as src, open(out, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            os.remove(path)
+            return out
+        except Exception:
+            return path
 
     def _on_data(self) -> None:
         if self._fh is None or self._reply is None:
@@ -214,7 +244,7 @@ class UpdateFetcher(QObject):
             self._fh.write(chunk)
         except OSError:
             self._dead = True
-            self.failed.emit("写文件失败，看看磁盘还剩多少")
+            self.failed.emit(t("写文件失败，看看磁盘还剩多少"))
             self._reply.abort()
             return
         self._got += len(chunk)
@@ -239,13 +269,14 @@ class UpdateFetcher(QObject):
             reply.deleteLater()
         if not ok:
             self._drop()
-            self.failed.emit("下载中断了，网络不太稳")
+            self.failed.emit(t("下载中断了，网络不太稳"))
             return
         want = self._size
         if want and self._got != want:
             self._drop()
-            self.failed.emit("文件不完整，没下全")
+            self.failed.emit(t("文件不完整，没下全"))
             return
+        self._path = self._unwrap(self._path)
         self.done.emit(self._path)
 
     def _drop(self) -> None:

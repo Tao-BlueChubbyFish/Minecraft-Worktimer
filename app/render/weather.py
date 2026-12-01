@@ -40,8 +40,13 @@ _LEN = (2, 3, 3)        # 雨丝长度（单位）
 _DP_HEAD = QColor(234, 246, 255, 225)     # #eaf6ff 的雨丝头（最下端）
 _DP_TAIL = QColor(207, 224, 234, 150)     # #cfe0ea 的雨丝尾（上端，淡一点，拉出斜向的尾巴）
 _DP_DENSITY = 0.28
-_DP_SPEED = (14.0, 20.0)
-_DP_LEN = (6, 7, 8, 9)
+# 大雨只用**一个**速度，而且这个数是挑过的：30 单位/秒 = 60 物理像素/秒，
+# 在 60 / 30 / 15 帧下正好是每帧 1 / 2 / 4 个像素，整除、没有余数。
+# 以前是 20~27 的随机区间，每帧要走 1.33~1.8 像素——像素不能落半格，
+# 于是位移在 1px 和 2px 之间来回跳，30 帧下肉眼就是"抖"。
+# 各滴的快慢差异改由长度和相位体现；大雨本来就该是同一片倾倒下来的水幕。
+_DP_SPEED = 30.0
+_DP_LEN = (3, 4, 4, 5)
 
 
 def draw_tint(p: QPainter, ix: int, iy: int, iw: int,
@@ -61,27 +66,29 @@ def draw_rain(p: QPainter, ix: int, iy: int, iw: int, ih: int, s: int,
 
     位置全部由（日期 + 秒数）算出来，不存状态——刷新、重启、切档都还是同一场雨，
     只是往下走了几格。
+
+    小雨基本是直着下的，但给一丝风（每落 1 单位左移 0.08）——一点斜度都没有的话，
+    几十条雨丝会排成梳子，看着像尺子画的。起点也用浮点，不落在整列上。
     """
     cols = max(1, iw // s)
     rows = max(1, ih // s)
     count = max(6, int(cols * _DENSITY))
     rng = random.Random((seed_day * 149 + 41) & 0x7FFFFFFF)
 
-    # 位置按**屏幕像素**算，不按单位。雨速 7~11 单位/秒，一格要走六帧以上，
-    # 按单位取整就变成"一秒只动十来下"，看着一顿一顿。方块仍是 s×s，
-    # 只是纵向不再死对齐格子——雨本来就在动，这点错位看不出来。
-    span_px = (rows + 5) * s
+    span = rows + 5
     for _ in range(count):
-        x = rng.randrange(cols)
-        speed = rng.uniform(*_SPEED) * s
-        offset = rng.uniform(0.0, span_px)
+        x0 = rng.uniform(0.0, cols)
+        speed = rng.uniform(*_SPEED)          # 单位/秒，每滴都不一样
+        offset = rng.uniform(0.0, span)
         length = rng.choice(_LEN)
-        y = int((offset + secs * speed) % span_px) - 5 * s
+        fall = offset + secs * speed          # 已经落下多少单位
+        y = fall % span - 5
+        x = (x0 - fall * 0.08) % cols         # 一丝风，不至于排成梳子
         for k in range(length):
-            yy = y + k * s
-            if 0 <= yy < rows * s:
+            yu = y + k
+            if 0 <= yu < rows:
                 col = _HEAD if k == length - 1 else _TAIL
-                fill(p, ix + x * s, iy + yy, s, s, col)
+                fill(p, ix + int(x * s), iy + int(yu * s), s, s, col)
 
 
 _SNOW = "#eaf2fb"
@@ -123,13 +130,20 @@ def draw_snow(p: QPainter, ix: int, iy: int, iw: int, ih: int, s: int,
 # 只用一种会像下"橙色雨"。
 _LEAF_COLORS = ("#c4692c", "#d39a3e", "#a2532a", "#d9ae55")
 
+# 叶子点阵：4×4 一格一像素，`a` 叶片、`b` 叶脉（压暗一档）、`.` 透明。
+# 早先是"三格横条 / 两格竖条"的纯色块，远看和雨丝的区别只剩颜色；
+# 有了斜边和叶脉，才读得出是"一片东西在翻着往下飘"。
+_LEAF_TEX = (
+    ("aa..", "aaba", ".aba", "..a."),
+    ("..aa", "abaa", "aba.", ".a.."),
+)
+
 
 def draw_leaves(p: QPainter, ix: int, iy: int, iw: int, ih: int, s: int,
                 secs: float, seed_day: int, count: int | None = None) -> None:
     """秋天的落叶：比雪还慢，而且不打旋不行——直着掉就成雪了。
 
-    每片画成横着的两个像素：一个像素太碎，看起来像屏上落的灰；
-    两个像素连起来才读得出"一片东西"。其中一块稍暗，像叶子翻了个面。
+    每片是 4×4 的斜角叶子，翻面时换成镜像那一版，读起来像叶子翻了个面。
     位置只由（日期 + 秒数）算出来，不存状态——重启、切档都是同一场落叶。
     """
     n = count if count is not None else max(6, int(max(1, iw // s) * 0.10))
@@ -155,45 +169,58 @@ def draw_leaves(p: QPainter, ix: int, iy: int, iw: int, ih: int, s: int,
         if not iy <= py < iy + ih - s:
             continue
         bx = ix + px
-        if not ix <= bx <= ix + iw - 3 * s:      # 飘出画面的就不画，别在空中突然消失
+        if not ix <= bx <= ix + iw - 4 * s:      # 飘出画面的就不画，别在空中突然消失
             continue
-        if flip:
-            fill(p, bx, py, 3 * s, s, color)
-            fill(p, bx + s, py + s, s, s, color.darker(118))
-        else:
-            fill(p, bx, py, s, 2 * s, color)
-            fill(p, bx + s, py + s, s, s, color.darker(118))
+        tex = _LEAF_TEX[0 if flip else 1]
+        vein = color.darker(132)
+        for ry, row in enumerate(tex):
+            for rx, ch in enumerate(row):
+                if ch == ".":
+                    continue
+                fill(p, bx + rx * s, py + ry * s, s, s,
+                     vein if ch == "b" else color)
 
 
 def draw_downpour(p: QPainter, ix: int, iy: int, iw: int, ih: int, s: int,
-                  secs: float, seed_day: int) -> None:
+                  secs: float, seed_day: int, fps: float = 60.0) -> None:
     """大雨：斜雨丝，右上往左下浇下来。
 
     和小雨的区别全在形状上，不在"更多的小雨"上：
-    * 长：一根 6~9 单元，是成段的线，不是几个点；
+    * 长：一根 3~5 单元，比小雨（2~3）成段，但不再是拖到天际的长线；
     * 斜：每下落 2 单元左移 1 单元，方向一致，整片看上去是同一个风向；
-    * 快：14~20 单元/秒，约 1 秒就穿过天空。
+    * 快：30 单元/秒，比小雨快一倍多，砸下来的分量靠速度给。
 
-    位置同样只由（日期 + 秒数）算出，不存状态——重启、切档都还是同一场雨。
+    **斜的不只是形状，是运动**：整条丝一边落一边往左挪，速度与倾角同源
+    （每落 2 格左移 1 格），横向不取模，越界就不画。
+
+    **按帧量化**：位置不是"时间 × 速度再取整"，而是"帧号 × 每帧整数像素"。
+    前者在 30 帧下会让每帧位移在 1px / 2px 之间跳（看着抖），后者每帧位移恒定。
+    横向前进量也从累计下落像素里推（//2），保证同一帧里 x 不会半像素抖动。
+    位置仍然只由（日期 + 秒数）算出，不存状态。
     """
     cols = max(1, iw // s)
     rows = max(1, ih // s)
     count = max(8, int(cols * _DP_DENSITY))
     rng = random.Random((seed_day * 233 + 97) & 0x7FFFFFFF)
-
-    # 和小雨同样的道理：纵向按屏幕像素走，才不会被单位取整切成"一顿一顿"
     span_px = (rows + 8) * s
+    step = max(1, int(round(_DP_SPEED * s / max(1.0, fps))))   # 每帧走几个物理像素
+    frame = int(secs * fps)
+
     for _ in range(count):
-        cx = rng.randrange(cols)
-        speed = rng.uniform(*_DP_SPEED) * s
+        cx = rng.uniform(0.0, cols)
         offset = rng.uniform(0.0, span_px)
         length = rng.choice(_DP_LEN)
-        head_y = int((offset + secs * speed) % span_px) - 6 * s   # 雨丝的头（最下端）
+        fall = int(offset) + frame * step
+        y0 = fall % span_px - 6 * s             # 雨丝的头（最下端），物理像素
+        x0 = (int(cx * s) - fall // 2) % (cols * s)   # 落 2px 左移 1px；到头从右边绕回
         for k in range(length):
-            yy = head_y - k * s                                   # k 越大越往上
-            if not (0 <= yy < rows * s):
+            yu = y0 - k * s                     # 屏幕 y 向下增大，减才是往上
+            if not (0 <= yu < rows * s):
                 continue
-            xx = cx + k // 2                                      # 往上同时往右，才读成"斜"
-            if 0 <= xx < cols:
-                fill(p, ix + xx * s, iy + yy, s, s,
-                     _DP_HEAD if k == 0 else _DP_TAIL)
+            # 横向**不取模**：取模会让一条雨丝在边界处被切成两段，
+            # 左半截凭空冒出来。越界就不画，让它自然划出画面。
+            xu = x0 + k * (s // 2)               # 往上同时往右，才读成"斜"
+            if not (0 <= xu < cols * s):
+                continue
+            fill(p, ix + xu, iy + yu, s, s,
+                 _DP_HEAD if k == 0 else _DP_TAIL)

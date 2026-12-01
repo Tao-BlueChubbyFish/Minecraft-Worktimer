@@ -5,10 +5,11 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QLockFile, QStandardPaths, Qt, qInstallMessageHandler
-from PySide6.QtGui import QFontDatabase, QGuiApplication, QIcon
+from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
-from app import __version__, engine, theme, util, win32
+from app import __version__, backup, engine, i18n, pixel_font, theme, util, win32
+from app.i18n import t
 from app.config import Config
 from app.store import Store
 from app.tray import Tray
@@ -49,11 +50,8 @@ def _install_crash_hook() -> None:
 
 
 def _load_bundled_fonts() -> None:
-    folder = util.fonts_dir()
-    if not folder.exists():
-        return
-    for f in list(folder.glob("*.ttf")) + list(folder.glob("*.otf")) + list(folder.glob("*.ttc")):
-        QFontDatabase.addApplicationFont(str(f))
+    """把 assets/fonts 里的像素字体装进程序，并登记字体族名给渲染层优先使用。"""
+    pixel_font.load_bundled(util.fonts_dir())
 
 
 def _acquire_single_instance():
@@ -72,19 +70,28 @@ def main() -> int:
     _install_crash_hook()
 
     app = QApplication(sys.argv)
+
+    # 记录丢了、或者被改坏了，先从备份捞回来。
+    # 必须在 Config() / Store() 之前：那两个一读盘，空数据就已经进去了。
+    restored = backup.prepare()
+
+    # 先读配置拿到语言，窗口标题、托盘名、"已在运行"那句才不会是中文
+    cfg = Config()
+    i18n.set_language(cfg.get("ui.language", "zh"))
+
     app.setApplicationName("MCWorkTimer")
     app.setApplicationVersion(__version__)
-    app.setApplicationDisplayName("MC 工时牌")
+    app.setApplicationDisplayName(t("MC 工时牌"))
     app.setQuitOnLastWindowClosed(False)
 
     lock = _acquire_single_instance()
     if lock is None:
-        QMessageBox.information(None, "MC 工时牌", "程序已经在运行了，看右下角托盘。")
+        QMessageBox.information(None, t("MC 工时牌"),
+                                t("程序已经在运行了，看右下角托盘。"))
         return 0
 
     _load_bundled_fonts()
 
-    cfg = Config()
     if not cfg.path.exists():
         try:
             cfg.save()
@@ -92,6 +99,7 @@ def main() -> int:
             pass
     store = Store()
     rule = engine.build_rule(cfg)
+    backup.snapshot()                    # 当天还没备份过就存一份
 
     # 让注册表与配置保持一致（包括「换过启动方式后命令要跟着改」）
     try:
@@ -108,6 +116,8 @@ def main() -> int:
         app.setWindowIcon(QIcon(str(icon_file)))
 
     widget = TimerWidget(cfg, store, rule)
+    if restored:
+        widget.say_restored(backup.human_day(restored))
     pal = theme.resolve_palette(cfg)
     if QSystemTrayIcon.isSystemTrayAvailable():
         tray = Tray(widget, pal)
@@ -120,6 +130,7 @@ def main() -> int:
 
     code = app.exec()
     store.save()
+    backup.snapshot(force=True)          # 退出时把今天那份更新成最新状态
     win32.set_click_through(0, False)
     return code
 
