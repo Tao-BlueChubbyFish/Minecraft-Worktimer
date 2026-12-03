@@ -10,9 +10,7 @@ and when the clock hits quitting time, a plank pops up to ask whether you're hea
 
 ![style](https://img.shields.io/badge/style-Minecraft%20pixel%20art-7da04b) ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-1b1b1b) ![gui](https://img.shields.io/badge/GUI-PySide6-4f7d2f)
 
-![Running](assets/preview.png)
-
-*Screenshots show the Chinese UI; the app has a full English localization (System ▸ Language).*
+![Running](assets/en/preview.png)
 
 ---
 
@@ -98,7 +96,7 @@ set of lines written for English, not literal translations.
 
 ## When the day ends
 
-![Quitting time](assets/preview_plank.png)
+![Quitting time](assets/en/preview_plank.png)
 
 First a firework: a rocket climbs out of the meadow and bursts above the bar, kicking up a few blocks
 of dirt on the way. 2.6 seconds later a wooden plank appears with a random line — "That's it", "Heading

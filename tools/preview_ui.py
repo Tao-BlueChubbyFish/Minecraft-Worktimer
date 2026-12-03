@@ -31,10 +31,15 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QImage, QPainter  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-app = QApplication(sys.argv)
+# --lang=en 出英文版图（README.en.md 用），其余参数照旧
+LANG = "en" if "--lang=en" in sys.argv else "zh"
+app = QApplication([a for a in sys.argv if not a.startswith("--lang")])
 
 from app import engine  # noqa: E402
+from app import i18n  # noqa: E402
 from app import pixel_font  # noqa: E402
+
+i18n.set_language(LANG)
 
 pixel_font.load_bundled(ROOT / "assets" / "fonts")
 
@@ -43,8 +48,8 @@ from app.render import palette as palette_mod  # noqa: E402
 from app.store import Store  # noqa: E402
 from app.widget import TimerWidget  # noqa: E402
 
-OUT = ROOT / "assets"
-OUT.mkdir(exist_ok=True)
+OUT = ROOT / "assets" / "en" if LANG == "en" else ROOT / "assets"
+OUT.mkdir(parents=True, exist_ok=True)
 
 DAY = date(2026, 11, 18)
 START = dt_time(9, 0)
@@ -97,6 +102,7 @@ def main() -> None:
     tmp = Path(tempfile.mkdtemp())
     cfg = Config(tmp / "config.json")     # 独立配置，不污染项目的 config.json
     cfg.set("ui.pixel_scale", 2)          # 与 2560×1440 实机一致
+    cfg.set("ui.language", LANG)
     cfg.set("ui.fx.fps", "high")
     cfg.set("schedule.default_work_start", "09:00")
     cfg.save()
@@ -135,6 +141,7 @@ def main() -> None:
     # 5) mini 档：整窗只有一条进度条
     cfg_mini = Config(tmp / "config_mini.json")
     cfg_mini.set("ui.pixel_scale", 2)
+    cfg_mini.set("ui.language", LANG)
     cfg_mini.set("ui.size_tier", "mini")
     cfg_mini.set("schedule.default_work_start", "09:00")
     cfg_mini.save()
