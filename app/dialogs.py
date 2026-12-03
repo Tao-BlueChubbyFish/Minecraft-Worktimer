@@ -882,10 +882,11 @@ class AboutDialog(MCDialog):
                             QColor(pal["accent"]), family, bold=True,
                             align="center", max_w=w)
 
-        # 只有源码版才有这一行：正式版用户不需要知道自己是"exe 版"，
-        # 那是打包方式，不是他该关心的事。
+        # 只有源码版才有这一行：exe 用户不需要知道自己是"exe 版"，那是打包方式，
+        # 不是他该关心的事。写"源码运行"而不是"开发预览版"——2.0 起已正式发布，
+        # 跑源码的人用的是同一个版本，说成"预览"等于告诉他不稳定。
         if not getattr(sys, "frozen", False):
-            pixel_font.draw_cjk(p, 0, self.u(70), t("开发预览版"), self.u(7),
+            pixel_font.draw_cjk(p, 0, self.u(70), t("源码运行"), self.u(7),
                                 QColor(pal["text_dim"]), family, align="center", max_w=w)
 
         total = t("累计加班 {x}", x=engine.humanize(self.cumulative))

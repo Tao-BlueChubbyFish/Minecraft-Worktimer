@@ -165,7 +165,7 @@ _EN: dict[str, str] = {
     "天气数据格式不对": "Unexpected weather data",
 
     # ---------------------------------------------------------- 关于 / 更新
-    "开发预览版": "Dev preview",
+    "源码运行": "From source",
     "累计加班 {x}": "Overtime {x}",
     "已复制到剪贴板": "Copied to clipboard",
     "陪你数完今天，就下班。": "Count today down together, then go home.",
