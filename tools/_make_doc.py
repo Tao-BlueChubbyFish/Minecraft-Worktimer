@@ -19,7 +19,10 @@ TEMP = os.environ.get("TEMP") or r"C:\Users\24892\AppData\Local\Temp"
 PIC_MAIN = os.path.join(TEMP, "doc_v20_main.png")
 PIC_EN = os.path.join(TEMP, "doc_v20_en.png")
 PIC_MINI = os.path.join(TEMP, "doc_v20_mini.png")
-OUT = r"D:/小房间/更新文档-v2.0.docx"
+# 输出到兄弟目录「文档/」。用相对推导，**别写死 D:\小房间**：
+# 交接副本或换台机器时，写死的路径会把文档塞回原作者电脑上。
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))    # → Python版/
+OUT = os.path.normpath(os.path.join(_ROOT, "..", "文档", "更新文档-v2.0.docx"))
 
 doc = Document()
 sec = doc.sections[0]
@@ -183,5 +186,6 @@ bullet("程序名和 exe 名字没变，还是 MCWorkTimer_v2.0.exe；新旧两�
 bullet("用源码的：替换 app 文件夹和 main.py，配置照旧能用。")
 bullet("如果之前开过「开机自启」，升级后它会自动指向新位置，不用重新勾。")
 
+os.makedirs(os.path.dirname(OUT), exist_ok=True)
 doc.save(OUT)
 print("已生成：", OUT)

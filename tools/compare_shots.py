@@ -88,11 +88,18 @@ def main() -> int:
 
     extra = sorted({p.name for p in AFTER.glob("*.png")} - set(names))
     for name in extra:
-        print(f"{name:24s}多出来的图（改造前没有）")
+        print(f"{name:24s}多出来的图（基准里没有这张）")
+    if extra:
+        # 底片是契约：两边张数必须一样。只在"实拍多了"时报错，
+        # 是因为这说明基准没跟上新状态，新画面没被任何底片守住。
+        bad += len(extra)
 
     print("-" * 60)
     if bad:
-        print(f"有 {bad} 张对不上，差异图已存到：{DIFF}")
+        if extra:
+            print(f"基准目录只有 {len(names)} 张，实拍多了 {len(extra)} 张。"
+                  f"先确认多出来的画面是对的，再把它补进基准。")
+        print(f"有 {bad} 处对不上，差异图已存到：{DIFF}")
         return 1
     print(f"全部 {len(names)} 张完全一致。")
     return 0

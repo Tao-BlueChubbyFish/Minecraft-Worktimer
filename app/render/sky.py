@@ -300,15 +300,6 @@ def _draw_sky(p: QPainter, ix: int, iy: int, iw: int, sky_u: int, s: int,
             col = bands[0]
         fill(p, ix, iy + row * s, iw, s, col)
 
-    # 太阳：白天在天上从左走到右。画在云之前，于是云会从它前面飘过去。
-    # 上界卡在月亮之前（18.2），否则傍晚有几十分钟两个圆盘一起挂在天上。
-    if sun and 6.0 <= hour < 18.1:
-        _draw_sun(p, ix, iy, iw, sky_u, s, hour)
-
-    # 月亮：日落之后挂上，画在云之前，于是云会从它前面飘过去
-    if moon and hour >= 18.2 and sky_u >= 6:
-        _draw_moon(p, ix, iy, iw, sky_u, s)
-
     # 星星：只在夜里亮，位置按日期固定，亮度随秒数轻轻呼吸
     if star > 0.02 and sky_u >= 4:
         rng = random.Random(seed_day * 613 + 29)
@@ -319,6 +310,19 @@ def _draw_sky(p: QPainter, ix: int, iy: int, iw: int, sky_u: int, s: int,
             col = QColor(255, 255, 236)
             col.setAlpha(int(235 * star * tw))
             fill(p, sx, sy, s, s, col)
+
+    # 流星：每 22 秒一发，划 0.6 秒。慢一点才看得清，太快就只剩闪一下。
+    if star > 0.3 and sky_u >= 8:
+        _draw_meteor(p, ix, iy, iw, sky_u, s, secs, seed_day)
+
+    # 太阳：白天在天上从左走到右。画在云之前，于是云会从它前面飘过去。
+    # 上界卡在月亮之前（18.2），否则傍晚有几十分钟两个圆盘一起挂在天上。
+    if sun and 6.0 <= hour < 18.1:
+        _draw_sun(p, ix, iy, iw, sky_u, s, hour)
+
+    # 月亮：日落之后挂上。必须晚于银河和星星，否则会被雾带盖住。
+    if moon and hour >= 18.2 and sky_u >= 6:
+        _draw_moon(p, ix, iy, iw, sky_u, s)
 
     # 云：按秒横移，落点吸到单位网格上，保持像素感
     if not clouds:
@@ -409,29 +413,65 @@ def _draw_sun(p: QPainter, ix: int, iy: int, iw: int, sky_u: int, s: int,
 
 
 def _draw_moon(p: QPainter, ix: int, iy: int, iw: int, sky_u: int, s: int) -> None:
-    """入夜后天上挂一枚满月（云从它前面飘过去）。
+    """入夜后挂一弯冷白月牙（云从它前面飘过去）。
 
-    本来这儿画的是萤火虫，但 2px 的光点和满地蒲公英糊在一起，怎么看都是杂点；
-    月亮是"大形状 + 干净背景"，这个尺度下反而最稳。
+    逐像素算：外圆挖掉一个偏左上的内圆。按整单位格算不出来——r=2 单位时外圆
+    只有 5×5，内圆一减就把缺口吃光了，出来是个十字（2026-12-01 试过）。
+    1 像素精度才拿得到那条弯钩。
+
+    形状必须是**冷白月牙**：原来那版是淡黄圆盘，和太阳同尺寸同画法，
+    天一黑就没人分得清——有人报「天黑了太阳还挂着」，其实是月亮。
+    暗面不要留底色：试过给被挡住那半边铺一层 alpha 26 的浅色，想暗示"月亮是圆的"，
+    结果在深蓝天上就是一块灰斑，看着像月亮脏了。只画亮的那一道弯钩。
     """
     if sky_u < 6:
         return
-    r = max(2, sky_u // 7)                    # 半径随天空长，太高就压到边框
-    cx = ix + int(iw * 0.78) // s * s
-    cy = iy + (r + 2) * s
-    halo = QColor("#f7f0c8")
-    halo.setAlpha(38)
-    hw = r + 1
-    fill(p, cx - hw * s, cy - s, (2 * hw + 1) * s, 3 * s, halo)   # 一圈极淡的光晕
-    fill(p, cx - s, cy - hw * s, 3 * s, (2 * hw + 1) * s, halo)
-    face = QColor("#f4efc2")
-    for uy in range(-r, r + 1):
-        for ux in range(-r, r + 1):
-            if ux * ux + uy * uy <= r * r + 1:
-                fill(p, cx + ux * s, cy + uy * s, s, s, face)
-    # 两处暗斑当环形山，不然就是一块纯色圆片
-    fill(p, cx - s, cy - s, s, s, QColor("#d8d19a"))
-    fill(p, cx + s, cy + s, s, s, QColor("#ded7a2"))
+    r = max(3.5, min(7.0, sky_u * s * 0.17))     # 像素半径
+    size = int(r * 2) + 4
+    left = ix + int(iw * 0.86) // s * s - size // 2
+    top = iy + 1
+    img = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(QColor(0, 0, 0, 0))
+    o = size / 2.0
+    dx, dy = -r * 0.34, -r * 0.34                # 内圆往左上偏，亮面朝右下
+    ir = r * 0.74
+    face = QColor("#eef3ff")                     # 冷白：太阳是暖黄，必须一眼分开
+    for yy in range(size):
+        for xx in range(size):
+            fx, fy = xx + 0.5 - o, yy + 0.5 - o
+            if fx * fx + fy * fy > r * r:
+                continue
+            gx, gy = fx - dx, fy - dy
+            if gx * gx + gy * gy > ir * ir:       # 内圆以外才是亮的，其余留透明
+                img.setPixelColor(xx, yy, face)
+    p.drawImage(left, top, img)
+
+
+def _draw_meteor(p: QPainter, ix: int, iy: int, iw: int, sky_u: int, s: int,
+                 secs: float, seed_day: int) -> None:
+    """流星：斜着划一道短线，头亮、尾逐格变淡。
+
+    周期 22 秒、可见 0.6 秒。太勤会变成"背景在闪"，太久又完全感觉不到。
+    """
+    period, dur = 22.0, 0.6
+    k = int(secs // period)
+    phase = secs - k * period
+    if phase > dur:
+        return
+    rng = random.Random(seed_day * 31 + k)
+    x0 = rng.randrange(3, max(4, iw // s - 8))
+    y0 = rng.randrange(1, max(2, sky_u - 7))
+    head = phase / dur                      # 0 → 1 沿轨迹前进
+    # 尾巴每格退 1 格宽、0.5 格高：步进小于 1 格的话 5 个点会落在同一格，
+    # 看起来就只是一个亮点（第一版就是这个毛病）。
+    for i in range(5):
+        x = ix + int(x0 + head * 6 - i * 1.6) * s
+        y = iy + int(y0 + head * 3 - i) * s
+        if x < ix or x + s > ix + iw or y + s > iy + sky_u * s:
+            continue
+        col = QColor(255, 255, 250) if i == 0 else QColor(226, 236, 255)
+        col.setAlpha(max(60, 255 - i * 40))
+        fill(p, x, y, s, s, col)
 
 
 def _draw_bird(p: QPainter, cx: int, cy: int, s: int, up: bool) -> None:

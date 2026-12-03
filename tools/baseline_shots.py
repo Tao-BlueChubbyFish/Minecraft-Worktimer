@@ -81,6 +81,12 @@ WORK_START = time(9, 0)
 OUT = Path(_args[0] if _args else ROOT / "assets" / "baseline")
 OUT.mkdir(parents=True, exist_ok=True)
 
+_already = sorted(OUT.glob("*.png"))
+if _already:
+    print(f"注意：{OUT} 里已有 {len(_already)} 张图。同名会被覆盖，"
+          f"上次残留而这次没拍到的图会让 compare_shots 判失败。\n"
+          f"      建议每次换一个空目录，例如 $TEMP/shots-$(date +%s)。")
+
 _count = 0
 
 
@@ -260,6 +266,19 @@ def main() -> None:
     sm._open_offer()
     sm._choice_hover = 0
     shoot(sm, "24_small_offer")
+
+    print("迷你档（整窗只有一条进度条）")
+    mn = fresh("mini")
+    mn.set_tier("mini")
+    pose(mn, DT(10, 20))
+    shoot(mn, "25_mini")
+    pose(mn, DT(18, 1))
+    mn._fx_kind = ""            # 到点会先放烟花，静态底片不要
+    mn._fx_headroom = 0
+    mn._evening_choice = None
+    shoot(mn, "26_mini_off")
+    mn._hover_win = True        # 鼠标进来，右上角才浮出菜单键
+    shoot(mn, "27_mini_menu")
 
     print(f"\n共 {_count} 张 → {OUT}")
 
