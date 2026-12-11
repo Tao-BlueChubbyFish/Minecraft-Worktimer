@@ -198,6 +198,8 @@ def _coerce_types(cfg: dict) -> dict:
         ui["size_tier"] = "standard"
     if ui.get("progress_style") not in ("meadow", "plain"):
         ui["progress_style"] = "meadow"
+    # 2026-12-11 云朵只保留一套画法，这一项作废：旧配置里留着也认，但不再读。
+    ui.pop("cloud_style", None)
     ui["daylight_tint"] = bool(ui.get("daylight_tint", True))
     if ui.get("sky_mode") not in ("work", "clock"):
         ui["sky_mode"] = "work"
@@ -318,6 +320,10 @@ class Config:
 
     def load(self) -> None:
         self.raw = util.read_json(self.path)
+        # 废弃的配置键要在 raw 这一层删：save() 是 deep_merge(raw, data)，
+        # data 里 pop 掉没用，raw 里还留着就会被合并回来。
+        if isinstance(self.raw.get("ui"), dict):
+            self.raw["ui"].pop("cloud_style", None)
         if _migrate(self.raw):
             # 迁移结果要落盘，否则每次启动都重算一遍
             self.data = _coerce_types(util.deep_merge(DEFAULT_CONFIG, self.raw))

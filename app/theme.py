@@ -57,7 +57,7 @@ from .render.sky import (
     work_sky_hour,
     _mix,
     sky_at,
-    _cloud_img,
+    _cloud_img_block,
     _CLOUD_PX_PER_SEC,
     _draw_sky,
     _draw_moon,

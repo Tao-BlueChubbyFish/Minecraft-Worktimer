@@ -32,7 +32,7 @@ REPO = "Minecraft-Worktimer"
 API = "https://api.github.com"
 UPLOAD = "https://uploads.github.com"
 
-VERSION, TAG = read_version()                  # 2.0.0 / v2.0
+VERSION, TAG = read_version()                  # 2.0.1 / v2.0.1
 THEME = THEMES.get(VERSION, "")
 BRAND = f"MC 工时牌 {TAG}" + (f"：{THEME}" if THEME else "")
 
@@ -172,8 +172,12 @@ def make_releases() -> None:
         f"**Windows 用户下载 `MCWorkTimer_{TAG}.zip`**，解压后双击里面的 exe。\n\n"
         "解压前先建一个空文件夹（比如 D 盘新建「MC 工时牌」），把 zip 解压进去。"
         "里面的 exe 和两个 json 要一直待在一起，别把 exe 单独拖到桌面。\n\n"
-        f"这一版的主题是「{THEME}」：花带重新排过、雨天重画、加了太阳和云量、"
-        "迷你档只剩一条进度条、数据每天自动备份。详细改动写在仓库 README 里。\n\n"
+        f"**{TAG} 只动画面，不改功能**：\n\n"
+        "- 云重画了：三层团块叠成一块，云底压平，不再有断开的小块和 1 像素的毛刺；"
+        "云也放大了一档，成片的积云看得出蓬松的鼓包。\n"
+        "- 内置下载的兜底链接同步到蓝奏云当前地址（还是原来那条，没换）。\n\n"
+        "存档和设置不用动：把新 exe 换进原来的文件夹，"
+        "`config.json` / `data.json` 留在原地即可。\n\n"
         "**国内下载慢的话用蓝奏云**（链接失效见本仓库最新 Release 的这条正文）：\n"
         f"{CN_URL}　提取码：{CN_CODE}\n\n"
         "> 非官方作品，与 Mojang 无关联，不用于商业用途。"
@@ -189,15 +193,13 @@ def make_releases() -> None:
         })
         print(f"已建 Release {TAG}（id={rel['id']}）")
     else:
-        print(f"{TAG} 已存在（id={rel['id']}），只补正文")
+        print(f"{TAG} 已存在（id={rel['id']}），只补正文与标题")
         api("PATCH", f"/repos/{OWNER}/{REPO}/releases/{rel['id']}",
             {"body": body, "name": BRAND})
-        api("PATCH", f"/repos/{OWNER}/{REPO}/releases/{rel['id']}",
-            {"body": body, "name": "MC 工时牌 v2.0：时之花"})
 
     have = {a["name"] for a in rel.get("assets", [])}
     if ZIP.name in have:
-        print(f"  {ZIP.name} 已在 v2.0 里，跳过")
+        print(f"  {ZIP.name} 已在 {TAG} 里，跳过")
     else:
         upload_asset(rel["id"], ZIP)
 

@@ -8,7 +8,7 @@ import math
 import random
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, qAlpha
+from PySide6.QtGui import QColor, QImage, QPainter
 
 
 from .common import fill  # noqa: E402
@@ -113,49 +113,6 @@ def sky_at(hour: float, mul: float = 1.0) -> tuple[list[QColor], QColor, QColor,
     return [_mix(_SKY_CURVE[4][k], _SKY_CURVE[4][k], 0) for k in (1, 2, 3)], \
         _mix(_SKY_CURVE[4][4], _SKY_CURVE[4][4], 0), \
         _mix(_SKY_CURVE[4][5], _SKY_CURVE[4][5], 0), 0.0
-
-
-def _puff_mask(w: int, h: int, rng: random.Random) -> set[tuple[int, int]]:
-    """一朵小云的轮廓：底部两层满宽，往上收成一个拱顶。
-
-    返回的是坐标集合，方便几朵云并成一大块——直接往同一张图上叠着画的话，
-    后一朵的底边暗色会横穿前一朵的云身。
-
-    顶上原来是一道很宽的横梁（13 宽的云，顶行就有 8 格平），并成大片之后
-    顶上全是长条平台，远看就是一摞砖。这里改成**拱顶**：最上一行只留 2~4 格，
-    往下逐行放宽，左右各自随机多鼓一格，收成自然的圆肩。
-    """
-    cells: set[tuple[int, int]] = set()
-    for x in range(w):
-        cells.add((x, h - 1))
-        if h >= 2:
-            cells.add((x, h - 2))
-    rows = h - 2
-    if rows <= 0:
-        return cells
-    top_w = max(3, min(4, w // 3))          # 顶冠宽 3~4 格
-    li0 = (w - top_w) // 2
-    ri0 = w - top_w - li0
-    for y in range(rows):
-        t = y / max(1, rows - 1)            # 0 = 顶，1 = 紧贴满宽那一行
-        li = int(round(li0 * (1.0 - t)))
-        ri = int(round(ri0 * (1.0 - t)))
-        if 0 < y < rows - 1:                # 肩线别是笔直的斜线，偶尔鼓一格
-            if li > 1 and rng.random() < 0.28:
-                li -= 1
-            if ri > 1 and rng.random() < 0.28:
-                ri -= 1
-        for x in range(li, w - ri):
-            cells.add((x, y))
-    if w >= 11 and rows >= 3:
-        # 顶冠中间挖一格：一个拱顶变两个鼓包。只在顶冠是奇数格、且够宽时挖，
-        # 不然左右两半不一样大，看着像磕掉一块。
-        top = [x for x in range(w) if (x, 0) in cells]
-        if len(top) >= 5 and len(top) % 2 == 1:
-            cells.discard((top[len(top) // 2], 0))
-    return cells
-
-
 def _mixq(a: QColor, b: QColor, t: float) -> QColor:
     """两个 QColor 之间取插值（t=0 是 a，t=1 是 b）。"""
     return QColor(
@@ -163,76 +120,111 @@ def _mixq(a: QColor, b: QColor, t: float) -> QColor:
         int(a.green() + (b.green() - a.green()) * t),
         int(a.blue() + (b.blue() - a.blue()) * t),
     )
+def _cloud_img_block(cw: int, ch: int, col: str, shade: str, seed: int,
+                     ambient: str | None = None) -> QImage:
+    """像素积云：**三层圆团堆起来的一块，云底压平**。
 
+    形状按真实积云的轮廓来卡，不靠随机图形碰运气——四条硬约束：
 
-def _cloud_img(cw: int, ch: int, col: str, shade: str, seed: int) -> QImage:
-    """像素云：小云一朵，大云把两三朵小云并起来。
+    1. **底平**。所有团的下半截都插到同一条基线上，再逐列裁齐。真实积云是被
+       上升气流托住的一层，底面近乎水平；底面参差的云看着像被撕过。
+    2. **三层收口**。底层团铺满整宽、中层收窄、顶层再收窄并抬高。云的体量集中在
+       下部，顶上只留一个小鼓包，所以是"梯形塔"而不是"一条平板"。
+    3. **必须是连成一片的并集**。团与团横向重叠、纵向叠压，列与列之间若被算空，
+       就按左右两列补一档——缺口会让云看着像断成两块。
+    4. **只留大圆弧**。团半径按云高取（约占高度的三成），小于 2 像素的团不画：
+       这么小的圆在格子上只会露出一根 1 像素的尖，看着像毛刺。
 
-    一朵小云很好看，拉宽到三十格就成了一块白板——顶上要么平、要么一排 1px 小齿。
-    真实的积云本来就是好几团并成的，所以宽云直接并两三朵，各自错开一两格高，
-    轮廓自然就有了起伏和层次，还不用另造一套画法。
+    明暗分四级：顶白 → 中间调 → 云身 → 暗部。**暗部不压黑，往天光色偏**——被云挡住
+    的那一面接的是天空的光，所以暗部 = 云影与天空色混一档再压暗；团与团之间的谷更
+    深一档。只压灰会让云像石头。
 
-    明暗照 Terraria 的处理：**光源在左上**，所以每一列只看它自己那一列的顶和底——
-    顶上 1~2 行是受光面（最亮），贴着底沿的 1~2 行是暗面，中间是云身。
-    顶面最亮 + 云身压一档 + 底沿压两档，一共 4 个色阶，正好是这条尺度能读出来的上限；
-    再多就成了渐变，像素风最忌这个。暗面跟着底沿走、不描整圈：描整圈云就成了一块贴纸。
+    依据：用户 2026-12-11 提供的像素画教程 + 一张游戏截图（"要这种团块感"）。
     """
-    key = (cw, ch, col, shade, seed)
+    key = ("cloud", cw, ch, col, shade, seed, ambient or "")
     hit = _cloud_cache.get(key)
     if hit is not None:
         return hit
     rng = random.Random(seed)
     img = QImage(max(1, cw), max(1, ch), QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(Qt.GlobalColor.transparent)
+
     c0, cs = QColor(col), QColor(shade)
-    body = _mixq(c0, cs, 0.55)     # 云身：比顶面压一档，白顶才立得起来
-    low = cs                       # 底沿外的一行
-    bot = cs.darker(104)           # 最底一行，压住云底
+    amb = QColor(ambient) if ambient else cs
+    mid = _mixq(c0, cs, 0.22)                        # 中间调：亮部与云身之间
+    body = _mixq(c0, cs, 0.48)                       # 云身
+    gray = _mixq(c0, cs, 0.74)                       # 灰面：云身与暗部之间
+    low = _mixq(cs, amb, 0.34).darker(106)           # 暗部：偏向天光，再压一档
 
-    def put(x: int, y: int, c: QColor) -> None:
-        if 0 <= x < cw and 0 <= y < ch:
-            img.setPixelColor(x, y, c)
+    pad = max(2, min(3, cw // 14))                   # 只留边缘台阶的余地
+    left, right = pad, max(pad + 2, cw - pad)
+    span = right - left
+    base = ch - 1                                    # 云底所在行
+    h = base - 1                                     # 云顶到云底可用高度
 
-    parts = 3 if cw >= 24 else (2 if cw >= 17 else 1)
-    masks: list[tuple[int, int, set[tuple[int, int]]]] = []
-    if parts == 1:
-        masks.append((0, 0, _puff_mask(cw, ch, rng)))
-    else:
-        overlap = 0.28
-        w0 = max(7, int(round(cw / (parts - overlap * (parts - 1)))))
-        xs = [0]
-        for _ in range(parts - 1):
-            xs.append(int(round(xs[-1] + w0 * (1 - overlap))))
-        xs[-1] = max(0, cw - w0)
-        # 中间那团最高，两侧各矮一格。拱顶本身已经带起伏，再差两格就成了尖塔——
-        # 宽云也不例外，宁可让三团一样高，也好过中间顶出一个山头。
-        mid = len(xs) // 2
-        for i, x0 in enumerate(xs):
-            h = ch if i == mid else max(3, ch - 1)
-            masks.append((x0, ch - h, _puff_mask(w0, h, rng)))
-    cells: set[tuple[int, int]] = set()
-    for x0, y0, m in masks:
-        for (x, y) in m:
-            cells.add((x0 + x, y0 + y))
-    # 每一列自己的顶和底：并起来的云底沿是台阶状的，暗面得跟着它走，
-    # 按整张图的底边画一条直线的话，云就又变成一块砖了。
+    # --- 三层团：底层铺满、中层收窄、顶层收口 ---------------------------
+    puffs: list[tuple[float, float, float]] = []      # (cx, cy, r)
+    for top_k, r_k, w_k in ((0.42, 0.30, 1.00),
+                            (0.74, 0.27, 0.72),
+                            (0.98, 0.20, 0.30)):
+        r = max(1.7, h * r_k)
+        w = span * w_k
+        n = max(2, int(round(w / (r * 1.35))))
+        for i in range(n):
+            t = (i + 0.5) / n
+            rr = r * rng.uniform(0.86, 1.12)
+            cx = left + span * 0.5 + (t - 0.5) * w + rng.uniform(-0.3, 0.3) * r
+            cy = base - (h * top_k + rng.uniform(-0.8, 0.8)) + rr
+            puffs.append((cx, cy, rr))
+
+    # 每列的云顶 = 各团圆弧取最高
     top: dict[int, int] = {}
+    for x in range(cw):
+        best = ch
+        for cx, cy, r in puffs:
+            dx = x + 0.5 - cx
+            if abs(dx) <= r:
+                best = min(best, cy - math.sqrt(max(0.0, r * r - dx * dx)))
+        if best < ch:
+            top[x] = int(round(best))
+
+    # 被两团夹空的那一列按左右补一档：否则云中间会裂开一道直落到底的缝
+    xs = sorted(top)
+    if not xs:
+        return img
+    for x in range(xs[0], xs[-1] + 1):
+        if x in top:
+            continue
+        lo = max((v for k, v in top.items() if k < x), default=top[xs[0]])
+        hi = min((v for k, v in top.items() if k > x), default=top[xs[-1]])
+        top[x] = (lo + hi) // 2
+
+    cells: set[tuple[int, int]] = set()
+    for x in range(xs[0], xs[-1] + 1):
+        for y in range(max(0, top[x]), base + 1):
+            cells.add((x, y))
+    # 云底两端各收 1 像素：真实的云底端不是直角断口
+    for x in (xs[0], xs[-1]):
+        cells.discard((x, base))
+
+    # --- 每列自己的顶和底：分形轮廓的暗部要跟着台阶走 -------------------
     btm: dict[int, int] = {}
     for (x, y) in cells:
-        if y < top.get(x, ch):
-            top[x] = y
-        if y > btm.get(x, -1):
-            btm[x] = y
-    deep = ch >= 8                  # 高一点的云才用两行暗面，矮云两行就占满了
+        btm[x] = max(btm.get(x, -1), y)
     for (x, y) in cells:
-        if y <= top[x] + 1:
-            put(x, y, c0)
-        elif y >= btm[x] - 1:
-            put(x, y, bot if (deep and y == btm[x]) else low)
+        d = y - top[x]
+        if d == 0:
+            c = c0
+        elif y >= btm[x]:
+            c = low
+        elif y == btm[x] - 1:
+            c = gray
+        elif d == 1:
+            c = mid
         else:
-            put(x, y, body)
-    for x in (0, cw - 1):                    # 两个底角削掉，不然是两块直角
-        img.setPixelColor(x, ch - 1, Qt.GlobalColor.transparent)
+            c = body
+        img.setPixelColor(x, y, c)
+
     if len(_cloud_cache) > 64:
         _cloud_cache.clear()
     _cloud_cache[key] = img
@@ -252,34 +244,6 @@ _CLOUD_PX_PER_SEC = 1.0 / 3.0
 # 整片天一起平移最假，几朵云各飘各的才像空中真有东西在走。
 # 步长始终锁在 1 像素，所以差的是"多久挪一下"，不是"一下跳多远"——不会出现某朵云在飞。
 _CLOUD_SPEEDS = (0.4, 0.75, 1.3, 2.2)
-
-
-def _round_corners(img: QImage) -> QImage:
-    """把云外轮廓的外凸角削掉 1 像素，凹角不动。
-
-    云是一块块方块拼起来的，直角在这个尺度上就是"刀切"的边。削掉一格外凸角，
-    轮廓就带一点圆意——只削外凸的角，且只削 1px，不做圆角矩形。
-    凹角千万别动：一动云的层次就塌进云身里，看着像被虫蛀了。
-
-    只在 S 为偶数时调用：奇数倍率下 1px 落不到整数格上，削完反而撒成锯齿。
-    """
-    w, h = img.width(), img.height()
-    solid = [[qAlpha(img.pixel(x, y)) > 0 for x in range(w)] for y in range(h)]
-    out = img.copy()
-
-    def empty(x: int, y: int) -> bool:
-        return not (0 <= x < w and 0 <= y < h) or not solid[y][x]
-
-    for y in range(h):
-        for x in range(w):
-            if not solid[y][x]:
-                continue
-            if ((empty(x - 1, y) and empty(x, y - 1))
-                    or (empty(x + 1, y) and empty(x, y - 1))
-                    or (empty(x - 1, y) and empty(x, y + 1))
-                    or (empty(x + 1, y) and empty(x, y + 1))):
-                out.setPixelColor(x, y, QColor(0, 0, 0, 0))
-    return out
 
 
 def _draw_sky(p: QPainter, ix: int, iy: int, iw: int, sky_u: int, s: int,
@@ -335,41 +299,49 @@ def _draw_sky(p: QPainter, ix: int, iy: int, iw: int, sky_u: int, s: int,
     rng.shuffle(tiers)
     # 云量随天气走：晴天只留几朵，阴雨天铺满。以前四种天气云一样多，
     # 只能靠压色分辨，看着就是"同一片天换了滤镜"。
-    every = 32 if tall else 45
-    n_cloud = max(1, int(total / every * max(0.15, cloud_mul)))
+    # 云少而大：云是"一片一片"的，不是满地碎絮。
+    every = 56 if tall else 64
+    # 下限给到 2：晴天 cloud_mul 只有 0.5，按面积折算常常只剩一朵，
+    # 一朵大云孤零零挂在半边天，反而比小云更空。
+    n_cloud = max(2, int(total / every * max(0.15, cloud_mul)))
     for i in range(n_cloud):
         # 体型分两档：多数是小云，约三分之一是整片积云。
         # 天上只有一种尺寸的云，看久了像一排贴纸；有了大小才有远近和层次。
-        if rng.random() < 0.34:
-            cw = rng.randint(24, 38) if tall else rng.randint(18, 28)
-            ch = 9 if tall else 6
+        # 尺寸按"团画得出来"来定：团半径约云高的三成，云高不足 9 格时
+        # 团只剩 2 格，圆弧就退成台阶——所以大云给小到 13 格高、46 格宽。
+        if rng.random() < 0.42:
+            cw = rng.randint(34, 44) if tall else rng.randint(26, 32)
+            ch = rng.randint(12, 14) if tall else rng.randint(8, 10)
         else:
-            cw = rng.randint(9, 14) if tall else rng.randint(7, 11)
-            ch = 6 if tall else 4
+            cw = rng.randint(24, 32) if tall else rng.randint(18, 24)
+            ch = rng.randint(9, 11) if tall else rng.randint(6, 8)
         if sky_u < 6:
             ch = 3
         if ch + 2 > sky_u:
             ch = max(2, sky_u - 2)
         cw = max(5, min(cw, int(total * 0.5)))
+        # 宽度按高度收：超过 3.2:1 就成了一条横带，团再多也读不出"蓬松"。
+        # 小档的天空只有 8 格高，这里把它自动收成 19 格宽的矮云。
+        cw = max(8, min(cw, int(ch * 3.2)))
         base = rng.uniform(0, total + cw)
         # 这朵云自己那一档快慢，再抖 ±8%：两朵同档的云也不会像被同一根绳拖着走。
         # 速度先由"像素/秒"折算回单位（画的时候按单位算、按像素落）。
         speed = (_CLOUD_PX_PER_SEC / s) * tiers[i % len(tiers)] * rng.uniform(0.92, 1.08)
-        if cw >= 18:
-            speed *= 0.6                # 大片积云走得慢：云越大，看着越沉
+        if cw >= 40:
+            speed *= 0.55               # 大片积云走得慢：云越大，看着越沉
+        elif cw >= 26:
+            speed *= 0.78
+        speed *= 0.55                   # 整片慢慢挪，不是一朵朵飘
         cx = (base + secs * speed) % (total + cw) - cw
         y = iy + (1 + rng.randint(0, max(0, sky_u - ch - 3))) * s
         key = (cw, ch, cloud.name(), shade.name(), seed_day * 31 + i, s)
         img = _scaled_cache.get(key)
         if img is None:
-            img = _cloud_img(cw, ch, cloud.name(), shade.name(),
-                             seed_day * 31 + i).scaled(
+            # 天空色一起传进去：暗部要往天光偏，不能拿灰压。
+            img = _cloud_img_block(cw, ch, cloud.name(), shade.name(),
+                                   seed_day * 31 + i, bands[1].name()).scaled(
                 cw * s, ch * s, Qt.AspectRatioMode.IgnoreAspectRatio,
                 Qt.TransformationMode.FastTransformation)
-            # 圆角放在缩放之后做：源图 1 像素就是一整格，削它等于削掉一整个单位，
-            # 太狠；缩到屏幕像素再削，才是真的"1px 圆角"。
-            if s % 2 == 0:
-                img = _round_corners(img)
             if len(_scaled_cache) > 64:
                 _scaled_cache.clear()
             _scaled_cache[key] = img

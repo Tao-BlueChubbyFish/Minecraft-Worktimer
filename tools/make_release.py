@@ -32,8 +32,9 @@ SKIP_SUFFIX = {".pyc", ".pyo", ".log", ".spec"}
 REPO = "https://github.com/Tao-BlueChubbyFish/Minecraft-Worktimer"
 
 # 版本主题名。规矩见 docs/功能规划-情绪价值.md：x.0 用重名（意象 + 文言），
-# x.N 用轻名（两个字的日常语词）。发布标题按规范写成「MC 工时牌 v2.0：时之花」，
+# x.N（第二位）用轻名（两个字的日常语词）。发布标题按规范写成「MC 工时牌 v2.0：时之花」，
 # 版本号后面用全角冒号——空格会和软件名糊成一片。
+# **补丁版（x.y.Z，第三位）不取名**：沿用上一版的主题，标题只写版本号（2026-12-11 用户定）。
 THEMES = {
     "1.0.0": "初火",
     "1.1.0": "时光",
@@ -81,7 +82,7 @@ PACK_README = """{brand}
 二、第一步：下载 & 打开
    1. 只在这两个地方下，别处的可能是被人改动过的：
       GitHub：github.com/Tao-BlueChubbyFish/Minecraft-Worktimer
-              （页面上 Releases 里最新那条，附件是 MCWorkTimer_v2.0.zip）
+              （页面上 Releases 里最新那条，附件是 MCWorkTimer_{tag}.zip）
       蓝奏云：国内备用通道，链接和提取码写在 GitHub 那条发布页的正文里
               （换过链接也能在那边找到最新的，所以这里不写死）
    2. 解压，双击里面的 {exe}
@@ -124,7 +125,7 @@ PACK_README = """{brand}
    这个程序不注册账号、不收集信息、不上传任何东西，只在「检查更新」时
    访问一次下载页。你的时间就在 data.json 里，随时可以自己打开看。
    遇到 bug、有想法、哪里不好用，发邮件到 248929102@qq.com，
-   写上版本号（v2.0）和当时在做什么，我看到会回。
+   写上版本号（{tag}）和当时在做什么，我看到会回。
 
 八、小备注（记不住也没关系）
    · 升级：新 exe 放进原文件夹、删掉旧的，config.json 和 data.json 不要动
@@ -152,7 +153,7 @@ def build_release_zip(exe: Path, out_dir: Path, tag: str, brand: str) -> Path | 
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(exe, f"{folder}/{exe.name}")
         z.writestr(f"{folder}/使用说明.txt",
-                   PACK_README.format(brand=brand, exe=exe.name))
+                   PACK_README.format(brand=brand, exe=exe.name, tag=tag))
     return zp
 
 

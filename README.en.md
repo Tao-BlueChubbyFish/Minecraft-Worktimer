@@ -2,7 +2,8 @@
 
 > Languages: [中文](README.md) · English
 
-> **v2.0: Flowers of Time** —— time is drawn as a meadow: every tick grows the grass and blooms a flower.
+> **Flowers of Time** —— time is drawn as a meadow: every tick grows the grass and blooms a flower.
+> Current version **v2.0.1** (patch: clouds redrawn).
 
 A small Minecraft-style wooden sign that sits in the corner of your desktop: frameless, always on top,
 draggable. Record your start time once a day and it keeps you posted on how long until you can leave —
@@ -25,7 +26,7 @@ Unzip anywhere (e.g. `D:\Tools\`) and run the exe inside. **No Python required.*
 
 ```
 MCWorkTimer\
-├─ MCWorkTimer_v2.0.exe   the app
+├─ MCWorkTimer_v2.0.1.exe   the app
 ├─ config.json            settings (created on first run)
 └─ data.json              your work records (created on first run)
 ```

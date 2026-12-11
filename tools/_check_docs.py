@@ -85,7 +85,7 @@ def main() -> int:
         # 3) 门面文档开头的版本号必须是当前版本
         if doc in (BASE / "AGENTS.md", ROOT / "README.md", ROOT / "README.en.md"):
             head = "\n".join(text.splitlines()[:15])
-            for got in set(re.findall(r"v\d+\.\d+", head)):
+            for got in set(re.findall(r"v\d+\.\d+(?:\.\d+)?", head)):
                 if got != ver:
                     problems.append(f"{rel}: 开头写着 {got}，当前是 {ver}")
 

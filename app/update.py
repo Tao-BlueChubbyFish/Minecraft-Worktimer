@@ -29,8 +29,8 @@ TIMEOUT_MS = 8000
 
 # 国内下载兜底。读不到 latest.json 时也能用（所以必须写死在代码里）。
 # 发新版换了蓝奏云链接，除了改这里，也可以在 latest.json 里加 url_cn / cn_password 覆盖。
-FALLBACK_CN_URL = "https://wwbpm.lanzoue.com/i7VMs4gztl5g"
-FALLBACK_CN_PWD = "1wne"
+FALLBACK_CN_URL = "https://wwbpm.lanzoue.com/iEooi4hz9pij"
+FALLBACK_CN_PWD = "8f0f"
 
 
 def parse_version(text: str) -> tuple[int, ...]:

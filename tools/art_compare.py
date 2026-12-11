@@ -147,11 +147,10 @@ def clouds(out: Path) -> None:
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
     x = pad
     for cw, ch in specs:
-        qi = sky_mod._cloud_img(cw, ch, cloud.name(), shade.name(), 7).scaled(
+        qi = sky_mod._cloud_img_block(cw, ch, cloud.name(), shade.name(), 7,
+                                      "#8ebbeb").scaled(
             cw * s, ch * s, Qt.AspectRatioMode.IgnoreAspectRatio,
             Qt.TransformationMode.FastTransformation)
-        if s % 2 == 0:
-            qi = sky_mod._round_corners(qi)
         p.drawImage(QPoint(x * s, (pad + 1) * s), qi)
         x += cw + gap
     p.end()

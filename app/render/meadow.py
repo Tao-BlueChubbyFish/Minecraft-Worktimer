@@ -32,7 +32,7 @@ _PETAL_COLORS = ("#c4433c", "#e5c63c", "#eef0e4", "#5a7fd0", "#a978c2", "#d9782f
 _day_picks_cache: dict[tuple[int, str], tuple[int, ...]] = {}
 
 # 每季能开哪几种花。不是换花色，是换品种——秋天草地上不该有红罂粟和白雏菊，
-# 那两样是春天的记号；冬天只剩耐寒的两种，寥寥几朵。
+# 那两样是春天的记号；冬天只剩耐寒的三种，比别的季节稀一档。
 # 三季共用一个池之后，"换季"只由天色和天气体现，不再换品种——换品种换得太勤，
 # 一个季节里反倒认不出这季是什么样。蓝亚麻不在这里：它只在贴地花毯里当碎花。
 _COMMON_POOL = ("poppy", "oxeye", "tulip", "allium", "dandelion", "orchid",
@@ -42,16 +42,22 @@ _SEASON_POOL: dict[str, tuple[str, ...]] = {
     "spring": _COMMON_POOL,
     "summer": _COMMON_POOL,
     "autumn": _COMMON_POOL,
-    "winter": ("oxeye", "allium"),          # 耐寒的两种：白的和紫的，灰天底下也立得住
+    # 耐寒的三种：白的、紫的、蓝的，全是冷调，灰天底下也立得住。
+    # 2026-12-11 加了矢车菊：原来只有白紫两种，用户报"冬天花朵太少、颜色也少"——
+    # 两种花撑一整条带子，怎么调权重都像"只种了一种"。
+    "winter": ("oxeye", "allium", "cornflower"),
 }
 
-# 花带的密度系数：槽宽除以它。冬天 0.65 就是"槽放宽一点五倍"，花稀但不断档。
-_SEASON_DENSITY: dict[str, float] = {"autumn": 1.0, "winter": 0.65}
+# 花带的密度系数：槽宽除以它。冬天 0.85 就是"槽放宽一点点"，比别的季节稀一档，
+# 但不至于空。原来 0.65（槽宽 9~12）在实机上是"隔一大截才有一朵"，绿地看着发慌。
+_SEASON_DENSITY: dict[str, float] = {"autumn": 1.0, "winter": 0.85}
 
-# 冬天池子只有两种，白雏菊要当主调（雪地里的一朵白），绒球葱只做点缀。
-# 不写死顺序，只给概率：池子不足五种时按这个倍数抽。
+# 冬天白雏菊仍是主调（雪地里的一朵白），蓝和紫做副色。
+# 不写死顺序，只给概率：池子不足五种时按这个倍数**循环填满五个权重位**。
+# 矢车菊给到 3.0 是因为它在 _HEAVY 里只有 0.4（花冠碎，画多了像噪点），
+# 不先抬一手，它实际只占一成出头，等于没加。
 _SEASON_PICK_MUL: dict[str, dict[str, float]] = {
-    "winter": {"oxeye": 2.2, "allium": 1.0},
+    "winter": {"oxeye": 2.2, "cornflower": 3.0, "allium": 1.0},
 }
 
 # 花的色系：同色系在一条带里只给一个高位权重。
@@ -87,12 +93,16 @@ def _day_picks(seed_day: int, season: str | None = None) -> tuple[int, ...]:
     """每天固定五种花：主色 / 副色 / 点缀 / 两种稀少。
 
     只有三种时，天天看都是那三色，跟 MC 的花田比太单调；但七种平均撒下去又会
-    变成"彩纸"。折中是**五种、权重很陡**（4 : 3 : 2 : 1.5 : 1）——主色仍占大头，
-    稀有的那两种一天只露几朵，负责"今天好像不一样"。
+    变成"彩纸"。折中是**五种、权重偏陡**（3 : 2.6 : 2.1 : 1.6 : 1.2）——主色仍占
+    大头，稀有的那两种一天只露几朵，负责"今天好像不一样"。
 
-    候选池按季节收窄：三季共用一个池，冬天只剩两种耐寒的。所以"换季"换的不只是
-    颜色，还包括**这一季能开什么花**。冬天池子只有两种，凑不满五个权重位，
-    就重复抽——两种花按 7 : 4.5 的比例摊开，仍是"一主一辅"。
+    2026-12-11 从 (4 : 3 : 2 : 1.5 : 1) 拉平一档：原来主色占 35%，配上"独立抽样"
+    就在一条带子里反复出现同一个品种，看着像只种了一种花。拉平到 29% 还不够，
+    真正的解在 `pick()` 里的相邻避让。
+
+    候选池按季节收窄：三季共用一个池，冬天只剩三种耐寒的。所以"换季"换的不只是
+    颜色，还包括**这一季能开什么花**。冬天池子只有三种，凑不满五个权重位，
+    就循环填——三种花摊到五个位次上，仍是"一主两辅"。
     """
     key = (seed_day, season or "")
     hit = _day_picks_cache.get(key)
@@ -449,13 +459,31 @@ def _draw_flower_field(p: QPainter, ix: int, gy: int, cols: int, s: int, pal: di
     _HEAVY = {"sunflower": 0.6, "allium": 0.6,
               "orchid": 0.28, "cornflower": 0.4, "bluet": 0.4}
 
-    def pick(weights=(4, 3, 2, 1.5, 1)) -> str:
+    def pick(weights=(3, 2.6, 2.1, 1.6, 1.2), nk: str | None = None,
+             nf: str | None = None) -> str:
+        """抽一朵花。nk/nf 是紧挨着的上一朵（品种 / 色系），用来压重复。
+
+        没有这两个参数时是**独立抽样**，于是"同一品种连着开两三朵"和"同色连成一条"
+        都只是概率问题：主色占 35%，相邻同品种的概率就有 12%，一条 40 朵的带子里
+        必然出现好几对。2026-12-11 用户报的就是这个——那天一堆紫绒球葱配白雏菊。
+
+        惩罚而非禁止：×0.22 / ×0.5。硬禁在冬天行不通——冬天池子只有白紫两种，
+        禁掉就变成死板的 ABAB；打折能让它们大部分错开，偶尔连一朵也不突兀。
+        """
         # 蓝亚麻的正片只有 9×8 却极碎，做花冠像噪点，只让它留在下面的贴地花毯里
-        pairs = [(w * _HEAVY.get(_SPECIES_ORDER[p], 1.0), _SPECIES_ORDER[p])
-                 for w, p in zip(weights, picked)
-                 if _SPECIES_ORDER[p] != "bluet"]
+        pairs = []
+        for w, p in zip(weights, picked):
+            k = _SPECIES_ORDER[p]
+            if k == "bluet":
+                continue
+            ww = w * _HEAVY.get(k, 1.0)
+            if nk and k == nk:
+                ww *= 0.22                # 紧挨着再来一朵一样的
+            elif nf and _FAMILY.get(k) == nf:
+                ww *= 0.5                 # 同色系挨着：颜色要错开
+            pairs.append((ww, k))
         if not pairs:
-            pairs = [(1, _SPECIES_ORDER[picked[0]])]
+            pairs = [(1.0, _SPECIES_ORDER[picked[0]])]
         return rng_flower.choices([k for _, k in pairs], weights=[w for w, _ in pairs])[0]
 
     def hw_of(key: str) -> int:
@@ -484,9 +512,12 @@ def _draw_flower_field(p: QPainter, ix: int, gy: int, cols: int, s: int, pal: di
 
     x = 0.0
     prev_right = 0.0                   # 上一朵的右边缘（单位），用浮点算才不会差半格
+    prev_key: str | None = None        # 上一朵的品种 / 色系，给 pick() 压重复用
+    prev_fam: str | None = None
     while x < limit:
         slot = rng_flower.randint(slot_lo, slot_hi)
-        key = pick()
+        key = pick(nk=prev_key, nf=prev_fam)
+        prev_key, prev_fam = key, _FAMILY.get(key)
         hw = hw_of(key)
         ax = _MC_TEX[key]["ax"]        # 点阵的绘制锚点离花冠左缘多远
         # 槽宽不够就按花自己的宽度撑开：13 宽的兰花塞进 6 单位的槽必然压到邻居。
@@ -536,7 +567,7 @@ def _draw_flower_field(p: QPainter, ix: int, gy: int, cols: int, s: int, pal: di
         # 成簇：主花旁边再塞一朵半挡住它的（花海是"挤"出来的，不是一排站岗的）。
         # 跟着一起画的伴花不参与 prev_right 占位——它就是来压在前一朵身上的。
         for _ in range(rng_flower.choice((0, 0, 1, 1))):   # 约一半的主花带一个伴
-            bkey = pick()
+            bkey = pick(nk=prev_key, nf=prev_fam)          # 伴花贴在主花身上，更该错开
             bhw = hw_of(bkey)
             bax = _MC_TEX[bkey]["ax"]
             bnear = cu + rng_flower.choice((-3.0, -2.0, 2.0, 3.0))
