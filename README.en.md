@@ -3,7 +3,7 @@
 > Languages: [中文](README.md) · English
 
 > **Flowers of Time** —— time is drawn as a meadow: every tick grows the grass and blooms a flower.
-> Current version **v2.0.1** (patch: clouds redrawn).
+> Current version **v2.0.2** (patch: copy today's summary, faster drizzle, clearer hints).
 
 A small Minecraft-style wooden sign that sits in the corner of your desktop: frameless, always on top,
 draggable. Record your start time once a day and it keeps you posted on how long until you can leave —
@@ -20,13 +20,13 @@ and when the clock hits quitting time, a plank pops up to ask whether you're hea
 | Source | Link |
 | --- | --- |
 | **GitHub Releases** | [Releases](../../releases) |
-| Lanzou Cloud (China) | https://wwbpm.lanzoue.com/iEooi4hz9pij　code `8f0f` |
+| Lanzou Cloud (China) | https://wwbpm.lanzoue.com/i7aFi4k4wrqj　code `h5n0` |
 
 Unzip anywhere (e.g. `D:\Tools\`) and run the exe inside. **No Python required.**
 
 ```
 MCWorkTimer\
-├─ MCWorkTimer_v2.0.1.exe   the app
+├─ MCWorkTimer_v2.0.2.exe   the app
 ├─ config.json            settings (created on first run)
 └─ data.json              your work records (created on first run)
 ```
@@ -88,7 +88,7 @@ The sky follows your workday: bright when you start, sunset around quitting time
 | Top-right **⚙** | Open the menu |
 
 Menu: Work Hours · Call It a Day · Reset Today · Work Stats (today / this week / accumulated overtime) ·
-Window Size · Appearance · System (click-through / edge snap / autostart / language) · About · Quit.
+Window Size · Appearance · System (click-through / edge snap / language / autostart / open data & backup folders) · About · Quit.
 
 **Chinese and English are switchable at runtime** (System ▸ Language). English quotes are a separate
 set of lines written for English, not literal translations.

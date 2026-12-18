@@ -338,6 +338,48 @@ def main() -> None:
         assert far_base == far_hit, "冲击波打乱了花带的花种顺序（随机数被少取了）"
     print("poke ok")
 
+    # 11) 版本号显示：补丁版不能被截成 v2.0，否则用 2.0 的人看到「有新版本 v2.0」
+    # 会以为没更新（2026-12-11 用户截图发现）
+    from app.update import short_label
+    assert short_label("2.0.1") == "v2.0.1", short_label("2.0.1")
+    assert short_label("2.1.3") == "v2.1.3"
+    assert short_label("2.0.0") == "v2.0", "补丁位是 0 时仍说大版本"
+    assert short_label("1.4.0") == "v1.4"
+    print("version label ok")
+
+    # 12) 备份恢复：最新那份备份要是坏了（半截 JSON），得往前找，不能拿它顶掉好记录
+    import os
+    from app import backup
+    os.environ["LOCALAPPDATA"] = str(tmp / "lad")
+    folder = backup.backup_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "data-2026-12-01.json").write_text('{"version": 1, "days": {}}', encoding="utf-8")
+    (folder / "data-2026-12-02.json").write_text('{"version": 1, "days": {', encoding="utf-8")
+    picked = backup.latest("data")
+    assert picked is not None and picked.name == "data-2026-12-01.json", picked
+    print("backup ok")
+
+    # 14) 今日结算「复制」：文本要能直接贴给别人看，且只在有加班时带加班那段
+    import re
+    from app import i18n
+    from app.dialogs import DayDialog
+    i18n.set_language(i18n.LANG_ZH)
+    rule = engine.build_rule(cfg)
+    now14 = datetime(2026, 11, 19, 18, 30)
+    dlg = DayDialog(w, cfg, w.pal, w._base_s, w._dpr, store, rule, now14, 30)
+    txt = dlg._copy_text()
+    assert re.match(r"^11-19 09:00→\d\d:\d\d，有效 .+，加班 30 分钟$", txt), txt
+    dlg._copy()
+    assert QApplication.clipboard().text() == txt
+    assert dlg._b_copy.text() == "已复制"
+    dlg14b = DayDialog(w, cfg, w.pal, w._base_s, w._dpr, store, rule, now14, 0)
+    assert "加班" not in dlg14b._copy_text(), dlg14b._copy_text()
+    i18n.set_language(i18n.LANG_EN)
+    assert dlg14b._copy_text().startswith("11-19 09:00→"), dlg14b._copy_text()
+    assert ", effective " in dlg14b._copy_text()
+    i18n.set_language(i18n.LANG_ZH)
+    print("day copy ok")
+
     print("ALL OK")
 
 

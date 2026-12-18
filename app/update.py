@@ -29,8 +29,8 @@ TIMEOUT_MS = 8000
 
 # 国内下载兜底。读不到 latest.json 时也能用（所以必须写死在代码里）。
 # 发新版换了蓝奏云链接，除了改这里，也可以在 latest.json 里加 url_cn / cn_password 覆盖。
-FALLBACK_CN_URL = "https://wwbpm.lanzoue.com/iEooi4hz9pij"
-FALLBACK_CN_PWD = "8f0f"
+FALLBACK_CN_URL = "https://wwbpm.lanzoue.com/i7aFi4k4wrqj"
+FALLBACK_CN_PWD = "h5n0"
 
 
 def parse_version(text: str) -> tuple[int, ...]:
@@ -50,8 +50,14 @@ def is_newer(remote: str, local: str = __version__) -> bool:
 
 
 def short_label(version: str) -> str:
-    """"1.4.0" → "v1.4"：界面上只说大版本，跟 exe 名、菜单里的写法一致。"""
+    """"1.4.0" → "v1.4"：界面上只说大版本，跟 exe 名、菜单里的写法一致。
+
+    补丁版例外：2.0.1 必须显示成 v2.0.1。截成 v2.0 的话，用 2.0 的人会看到
+    「有新版本 v2.0」——和自己手上那版一模一样，等于没说（2026-12-11 截图发现）。
+    """
     parts = parse_version(version)
+    if len(parts) >= 3 and parts[2]:
+        return "v" + ".".join(str(x) for x in parts[:3])
     if len(parts) >= 2:
         return "v" + ".".join(str(x) for x in parts[:2])
     return "v" + str(version or "").strip().lstrip("vV")
@@ -172,7 +178,7 @@ class UpdateFetcher(QObject):
             self._fh = open(self._path, "wb")
         except OSError:
             self._dead = True
-            self.failed.emit(t("这个文件夹写不进去，请手动下载"))
+            self.failed.emit(t("这个文件夹写不进去，改走蓝奏云"))
             return
         if self._nam is None:
             QNetworkProxyFactory.setUseSystemConfiguration(True)
@@ -227,6 +233,11 @@ class UpdateFetcher(QObject):
                 if not name:
                     return path
                 out = os.path.join(os.path.dirname(path), os.path.basename(name))
+                stem, ext = os.path.splitext(out)
+                n = 2
+                while os.path.exists(out):          # 已经下过同名 exe 就加序号，不覆盖
+                    out = f"{stem}_{n}{ext}"
+                    n += 1
                 with z.open(name) as src, open(out, "wb") as dst:
                     shutil.copyfileobj(src, dst)
             os.remove(path)

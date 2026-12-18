@@ -179,14 +179,17 @@ _EN: dict[str, str] = {
     "连不上，蓝奏云下载（密码 {x}）": "No connection · Lanzou (code {x})",
     "去蓝奏云": "Lanzou",
     "蓝奏云": "Lanzou",
-    "蓝奏云更快，提取码 {x}": "Lanzou is faster · code {x}",
-    "蓝奏云更快": "Lanzou is faster",
+    # 提示里必须点出**按钮名**：早先写"点右边去网页手动下"，可那一版的按钮在
+    # 中间，用户照着找会扑空（2026-12-11 用户反馈 v1.4 截图）。凡是指路的话，
+    # 一律写「按钮上印的那两个字」，不写方位。
+    "点「蓝奏云」更快，提取码 {x}": "Tap “Lanzou” — faster · code {x}",
+    "点「蓝奏云」下载更快": "Tap “Lanzou” to download",
     "关掉我，双击新的那个；设置和记录都还在":
         "Close me, then run the new one — settings and records stay",
     "已取消下载": "Download cancelled",
-    "下载慢的话点「取消」，改走蓝奏云": "Slow? Cancel and use Lanzou instead",
+    "下载慢的话点「取消」，再点「蓝奏云」": "Slow? Tap Cancel, then Lanzou",
 
-    "这个文件夹写不进去，请手动下载": "Can't write to that folder — download manually",
+    "这个文件夹写不进去，改走蓝奏云": "Can't write there — use Lanzou instead",
     "写文件失败，看看磁盘还剩多少": "Write failed — check free disk space",
     "下载中断了，网络不太稳": "Download cut off — connection is unstable",
     "文件不完整，没下全": "File incomplete — didn't finish",
@@ -205,6 +208,10 @@ _EN: dict[str, str] = {
     "在岗时段": "On site",
     "有效工时": "Effective",
     "常在": "Usually",
+    "复制": "Copy",
+    "已复制": "Copied",
+    "{d} {a}→{b}，有效 {e}": "{d} {a}→{b}, effective {e}",
+    "，加班 {o}": ", overtime {o}",
     "{x} 前后到岗": "around {x}",
     "今天多干了不少，早点睡": "Long day — get some sleep",
     "加了会儿，不算多": "A little overtime",

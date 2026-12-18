@@ -91,8 +91,15 @@ def snapshot(force: bool = False) -> None:
 
 
 def latest(kind: str) -> Path | None:
-    files = sorted(backup_dir().glob(f"{kind}-*.json"))
-    return files[-1] if files else None
+    """最近一份**能读通**的备份；坏的那份跳过。
+
+    写备份时若正好断电/被杀，可能留下半截 JSON；拿它去恢复等于把好的 data.json
+    换成一个坏文件。所以从新到旧找第一份能解析的。
+    """
+    for f in reversed(sorted(backup_dir().glob(f"{kind}-*.json"))):
+        if _looks_ok(f):
+            return f
+    return None
 
 
 def restore(kind: str, dst: Path) -> str:

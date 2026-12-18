@@ -222,6 +222,8 @@ def main() -> int:
  3. 附件只传这个 zip（解压即得独立文件夹，exe 与 config/data 在一起）：{pack_note}
  4. Publish release
  5. 正文第一句写清：Windows 用户下载 MCWorkTimer_{tag}.zip，解压后双击里面的 exe
+ 6. 正文后面按「新做的 / 修掉的」列明细，每条说用户看到的现象；
+    不许只写"详见 README"——下载页才是绝大多数人唯一会读的地方
 
 四、版本文件 latest.json（版本变了才改）
  {{

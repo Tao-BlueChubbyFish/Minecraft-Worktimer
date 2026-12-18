@@ -736,6 +736,8 @@ class AboutDialog(MCDialog):
         # 定时器挂在窗口上：窗口一关就跟着销毁，不会回调到已经没了的控件上。
         from PySide6.QtCore import QTimer
 
+        if self._slow_timer is not None:        # 重试时先停掉上一次的计时器
+            self._slow_timer.stop()
         self._slow_timer = QTimer(self)
         self._slow_timer.setSingleShot(True)
         self._slow_timer.timeout.connect(self._slow_hint)
@@ -796,12 +798,13 @@ class AboutDialog(MCDialog):
         """下载超过半分钟还没完，就把蓝奏云摆出来——不是催，是给条快路。"""
         if self._mode != "downloading":
             return
-        self._hint = t("下载慢的话点「取消」，改走蓝奏云")
+        self._hint = t("下载慢的话点「取消」，再点「蓝奏云」")
         self.update()
 
     def _cn_hint(self) -> str:
         pwd = self._cn[1]
-        return t("蓝奏云更快，提取码 {x}", x=pwd) if pwd else t("蓝奏云更快")
+        return (t("点「蓝奏云」更快，提取码 {x}", x=pwd) if pwd
+                else t("点「蓝奏云」下载更快"))
 
     def _open_lanzou(self) -> None:
         from .update import FALLBACK_CN_URL
@@ -1005,10 +1008,33 @@ class DayDialog(MCDialog):
                         + (14 if self._verdict else 0)
                         + (12 * len(self._note_lines)) + 28)
         super().__init__(parent, cfg, pal, S, dpr)
+        b_copy = QPushButton(t("复制"), self)
+        b_copy.setFont(self._qfont(7))
+        self._place(b_copy, 44, self.H_UNITS - 24, 56, 15)
+        b_copy.clicked.connect(self._copy)
+        self._b_copy = b_copy
+        if self._st["start"] is None:
+            b_copy.setEnabled(False)
         b = QPushButton(t("关闭"), self)
         b.setFont(self._qfont(7))
-        self._place(b, 74, self.H_UNITS - 24, 60, 15)
+        b.setDefault(True)
+        self._place(b, 108, self.H_UNITS - 24, 56, 15)
         b.clicked.connect(self.accept)
+
+    def _copy_text(self) -> str:
+        st = self._st
+        txt = t("{d} {a}→{b}，有效 {e}",
+                d=self.now.strftime("%m-%d"),
+                a=st["start"].strftime("%H:%M"),
+                b=st["off"].strftime("%H:%M"),
+                e=engine.humanize(st["effective"]))
+        if self.live_ot:
+            txt += t("，加班 {o}", o=engine.humanize(self.live_ot))
+        return txt
+
+    def _copy(self) -> None:
+        QGuiApplication.clipboard().setText(self._copy_text())
+        self._b_copy.setText(t("已复制"))
 
     # ------------------------------------------------------------------
     def _stat(self) -> dict:

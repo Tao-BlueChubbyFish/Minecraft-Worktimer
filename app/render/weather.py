@@ -32,7 +32,7 @@ _HEAD = QColor(216, 234, 246, 205)      # 雨丝的下端（头），亮一点
 _TAIL = QColor(176, 200, 218, 120)      # 上端（尾），淡一点
 
 _DENSITY = 0.20         # 每一列有多少条雨丝（0.14 ≈ 每 7 列一条）
-_SPEED = (7.0, 11.0)    # 单位/秒：约 2~3 秒落完整条
+_SPEED = (9.0, 13.5)    # 单位/秒：约 1.6~2.3 秒落完整条（原 7~11，2026-12-18 提速一档）
 _LEN = (2, 3, 3)        # 雨丝长度（单位）
 
 # 大雨：雨丝长、速度快、密度高，而且是斜的（右上往左下，每落 2 单位左移 1 单位）。
@@ -67,8 +67,10 @@ def draw_rain(p: QPainter, ix: int, iy: int, iw: int, ih: int, s: int,
     位置全部由（日期 + 秒数）算出来，不存状态——刷新、重启、切档都还是同一场雨，
     只是往下走了几格。
 
-    小雨基本是直着下的，但给一丝风（每落 1 单位左移 0.08）——一点斜度都没有的话，
-    几十条雨丝会排成梳子，看着像尺子画的。起点也用浮点，不落在整列上。
+    **小雨只往下落，不吹风。** 2.0 时给每滴加过一丝左移的风（每落 1 单位左移
+    0.08），但纵向一帧才走半像素，横向却是攒够一格才跳 1 像素——整条雨丝每隔
+    半秒横着挪一下，看着就是"左右抖"（2026-12-18 用户反馈）。去掉风以后横向
+    不动，起点仍是浮点、不落在整列上，所以也不会排成梳子。
     """
     cols = max(1, iw // s)
     rows = max(1, ih // s)
@@ -77,13 +79,12 @@ def draw_rain(p: QPainter, ix: int, iy: int, iw: int, ih: int, s: int,
 
     span = rows + 5
     for _ in range(count):
-        x0 = rng.uniform(0.0, cols)
+        x = rng.uniform(0.0, cols)            # 浮点起点：不落在整列上
         speed = rng.uniform(*_SPEED)          # 单位/秒，每滴都不一样
         offset = rng.uniform(0.0, span)
         length = rng.choice(_LEN)
         fall = offset + secs * speed          # 已经落下多少单位
         y = fall % span - 5
-        x = (x0 - fall * 0.08) % cols         # 一丝风，不至于排成梳子
         for k in range(length):
             yu = y + k
             if 0 <= yu < rows:
